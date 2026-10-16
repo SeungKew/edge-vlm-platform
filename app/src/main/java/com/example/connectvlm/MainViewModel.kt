@@ -3,6 +3,7 @@ package com.example.connectvlm
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -17,9 +18,16 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.connectvlm.data.CameraHelper
+import com.example.connectvlm.data.ConnectionState
+import com.example.connectvlm.data.EdgeWebSocketClient
 import com.example.connectvlm.data.LlmApiClient
+import com.example.connectvlm.data.PendingQueue
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 class MainViewModel : ViewModel() {
 
@@ -44,19 +52,288 @@ class MainViewModel : ViewModel() {
     var endpointUrl by mutableStateOf("http://localhost:8000/v1")
         private set
 
-    var modelName by mutableStateOf("Gemma-4-E4B-it")
+    var modelName by mutableStateOf("Qwen2-VL-2B")
         private set
+
+    // IoT Edge WebSocket Settings
+    var deviceId by mutableStateOf("phone001")
+        private set
+
+    var serverWssUrl by mutableStateOf("wss://venous-emely-devotionally.ngrok-free.dev")
+        private set
+
+    var deviceToken by mutableStateOf("secret-token")
+        private set
+
+    var connectionState by mutableStateOf(ConnectionState.DISCONNECTED)
+        private set
+
+    var wsLogs by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    // Protocol Test States (Report / Event)
+    var reportText by mutableStateOf("작업자 2명이 관찰되며 특이사항은 없습니다.")
+        private set
+
+    var eventText by mutableStateOf("우측 설비 부근에서 연기로 의심되는 현상이 관찰됩니다.")
+        private set
+
+    var eventCode by mutableStateOf("smoke_suspected")
+        private set
+
+    var eventSeverity by mutableStateOf("warning")
+        private set
+
+    private var webSocketClient: EdgeWebSocketClient? = null
+    private var isInitialized = false
+
+    fun addWsLog(message: String) {
+        val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val formattedLog = "[$timeStr] $message"
+        wsLogs = (wsLogs + formattedLog).takeLast(150)
+    }
+
+    fun clearWsLogs() {
+        wsLogs = emptyList()
+    }
+
+    fun loadSettings(context: Context) {
+        if (isInitialized) return
+        isInitialized = true
+
+        val prefs: SharedPreferences = context.getSharedPreferences("connect_vlm_prefs", Context.MODE_PRIVATE)
+        deviceId = prefs.getString("device_id", "phone001") ?: "phone001"
+        serverWssUrl = prefs.getString("server_wss_url", "wss://venous-emely-devotionally.ngrok-free.dev") ?: "wss://venous-emely-devotionally.ngrok-free.dev"
+        deviceToken = prefs.getString("device_token", "secret-token") ?: "secret-token"
+        endpointUrl = prefs.getString("endpoint_url", "http://localhost:8000/v1") ?: "http://localhost:8000/v1"
+        modelName = prefs.getString("model_name", "Qwen2-VL-2B") ?: "Qwen2-VL-2B"
+
+        initWebSocket(context)
+    }
+
+    private fun saveSettings(context: Context) {
+        val prefs: SharedPreferences = context.getSharedPreferences("connect_vlm_prefs", Context.MODE_PRIVATE)
+        prefs.edit().apply {
+            putString("device_id", deviceId)
+            putString("server_wss_url", serverWssUrl)
+            putString("device_token", deviceToken)
+            putString("endpoint_url", endpointUrl)
+            putString("model_name", modelName)
+            apply()
+        }
+    }
+
+    fun initWebSocket(context: Context) {
+        if (webSocketClient != null) return
+
+        val pendingQueue = PendingQueue(context)
+        webSocketClient = EdgeWebSocketClient(
+            context = context.applicationContext,
+            pendingQueue = pendingQueue,
+            onStateChanged = { state ->
+                connectionState = state
+            },
+            onLogMessage = { logMsg ->
+                addWsLog(logMsg)
+            },
+            onQueryReceived = { requestId, _, prompt, expiresAt ->
+                handleServerQuery(context, requestId, prompt, expiresAt)
+            }
+        ).apply {
+            this.deviceId = this@MainViewModel.deviceId
+            this.serverWssUrl = this@MainViewModel.serverWssUrl
+            this.deviceToken = this@MainViewModel.deviceToken
+            this.vlmModelName = this@MainViewModel.modelName
+        }
+    }
+
+    fun updateDeviceId(context: Context, newId: String) {
+        deviceId = newId
+        webSocketClient?.deviceId = newId
+        saveSettings(context)
+    }
+
+    fun updateServerWssUrl(context: Context, newUrl: String) {
+        serverWssUrl = newUrl
+        webSocketClient?.serverWssUrl = newUrl
+        saveSettings(context)
+    }
+
+    fun updateDeviceToken(context: Context, newToken: String) {
+        deviceToken = newToken
+        webSocketClient?.deviceToken = newToken
+        saveSettings(context)
+    }
+
+    fun updateEndpointUrl(context: Context, newUrl: String) {
+        endpointUrl = newUrl
+        saveSettings(context)
+    }
+
+    fun updateModelName(context: Context, newModel: String) {
+        modelName = newModel
+        webSocketClient?.vlmModelName = newModel
+        saveSettings(context)
+    }
 
     fun updateQueryText(newText: String) {
         queryText = newText
     }
 
-    fun updateEndpointUrl(newUrl: String) {
-        endpointUrl = newUrl
+    fun updateReportText(newText: String) {
+        reportText = newText
     }
 
-    fun updateModelName(newModel: String) {
-        modelName = newModel
+    fun updateEventText(newText: String) {
+        eventText = newText
+    }
+
+    fun updateEventCode(newCode: String) {
+        eventCode = newCode
+    }
+
+    fun updateEventSeverity(newSeverity: String) {
+        eventSeverity = newSeverity
+    }
+
+    fun sendManualReport() {
+        if (reportText.isBlank()) return
+        val timestamp = webSocketClient?.nowIso() ?: System.currentTimeMillis().toString()
+        webSocketClient?.sendReport(
+            text = reportText,
+            captureTimestamp = timestamp,
+            inferenceMs = 1250L
+        )
+    }
+
+    fun sendManualEvent() {
+        if (eventText.isBlank()) return
+        val timestamp = webSocketClient?.nowIso() ?: System.currentTimeMillis().toString()
+        webSocketClient?.sendEvent(
+            eventCode = eventCode,
+            severity = eventSeverity,
+            text = eventText,
+            captureTimestamp = timestamp
+        )
+    }
+
+    fun toggleServerConnection(context: Context) {
+        initWebSocket(context)
+        if (connectionState == ConnectionState.DISCONNECTED) {
+            webSocketClient?.connect()
+        } else {
+            webSocketClient?.disconnect()
+        }
+    }
+
+    private fun handleServerQuery(
+        context: Context,
+        requestId: String,
+        prompt: String,
+        expiresAt: String?
+    ) {
+        // Check expiry
+        if (!expiresAt.isNullOrEmpty()) {
+            try {
+                val cleanExp = expiresAt.replace("Z", "").take(19)
+                val df = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val expDate = df.parse(cleanExp)
+                if (expDate != null && Date().after(expDate)) {
+                    webSocketClient?.sendQueryResultError(requestId, "QUERY_EXPIRED", "질의 유효기간이 경과했습니다.")
+                    return
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+
+        if (isLoading) {
+            webSocketClient?.sendQueryResultError(requestId, "DEVICE_BUSY", "추론 작업이 진행 중입니다.")
+            return
+        }
+
+        isLoading = true
+        queryText = prompt
+        answerText = "서버 질의 수신 - 카메라 프레임 취득 및 VLM 분석 중..."
+
+        val startTime = System.currentTimeMillis()
+        val captureTimestamp = webSocketClient?.nowIso() ?: System.currentTimeMillis().toString()
+
+        val permissionCheck = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+        if (permissionCheck == PackageManager.PERMISSION_GRANTED) {
+            CameraHelper.captureSilentRearPhoto(
+                context = context,
+                onPhotoCaptured = { bitmap ->
+                    selectedImageUri = null
+                    selectedImageBitmap = bitmap
+                    executeLlmInferenceForQuery(requestId, prompt, bitmap, startTime, captureTimestamp)
+                },
+                onError = { error ->
+                    val fallbackBitmap = selectedImageBitmap
+                    if (fallbackBitmap != null) {
+                        executeLlmInferenceForQuery(requestId, prompt, fallbackBitmap, startTime, captureTimestamp)
+                    } else {
+                        isLoading = false
+                        answerText = "오류 발생: CAMERA_UNAVAILABLE - ${error.localizedMessage}"
+                        webSocketClient?.sendQueryResultError(requestId, "CAMERA_UNAVAILABLE", "카메라 프레임을 취득할 수 없습니다.")
+                    }
+                }
+            )
+        } else {
+            val fallbackBitmap = selectedImageBitmap
+            if (fallbackBitmap != null) {
+                executeLlmInferenceForQuery(requestId, prompt, fallbackBitmap, startTime, captureTimestamp)
+            } else {
+                isLoading = false
+                answerText = "오류 발생: CAMERA_UNAVAILABLE - 카메라 권한 없음"
+                webSocketClient?.sendQueryResultError(requestId, "CAMERA_UNAVAILABLE", "카메라 권한이 없습니다.")
+            }
+        }
+    }
+
+    private fun executeLlmInferenceForQuery(
+        requestId: String,
+        prompt: String,
+        bitmap: Bitmap?,
+        startTime: Long,
+        captureTimestamp: String
+    ) {
+        viewModelScope.launch {
+            val base64Image = bitmap?.let { bitmapToBase64(it) }
+
+            val result = LlmApiClient.sendChatCompletion(
+                endpointUrl = endpointUrl,
+                modelName = modelName,
+                prompt = prompt,
+                imageBase64 = base64Image
+            )
+
+            val durationMs = System.currentTimeMillis() - startTime
+
+            result.fold(
+                onSuccess = { responseContent ->
+                    answerText = responseContent
+                    webSocketClient?.sendQueryResultSuccess(
+                        requestId = requestId,
+                        answer = responseContent,
+                        captureTimestamp = captureTimestamp,
+                        inferenceMs = durationMs
+                    )
+                },
+                onFailure = { error ->
+                    answerText = "오류가 발생했습니다: ${error.localizedMessage ?: error.message}"
+                    webSocketClient?.sendQueryResultError(
+                        requestId = requestId,
+                        errorCode = "VLM_FAILURE",
+                        errorMessage = error.localizedMessage ?: "모델 추론에 실패했습니다."
+                    )
+                }
+            )
+
+            isLoading = false
+        }
     }
 
     fun onImageSelected(context: Context, uri: Uri?) {
@@ -108,6 +385,8 @@ class MainViewModel : ViewModel() {
         val bitmap = selectedImageBitmap
         val endpoint = endpointUrl
         val model = modelName
+        val startTime = System.currentTimeMillis()
+        val captureTimestamp = webSocketClient?.nowIso() ?: System.currentTimeMillis().toString()
 
         viewModelScope.launch {
             val base64Image = bitmap?.let { bitmapToBase64(it) }
@@ -119,9 +398,17 @@ class MainViewModel : ViewModel() {
                 imageBase64 = base64Image
             )
 
+            val durationMs = System.currentTimeMillis() - startTime
+
             result.fold(
                 onSuccess = { responseContent ->
                     answerText = responseContent
+                    // Send report to WebSocket server if connected
+                    webSocketClient?.sendReport(
+                        text = responseContent,
+                        captureTimestamp = captureTimestamp,
+                        inferenceMs = durationMs
+                    )
                 },
                 onFailure = { error ->
                     answerText = "오류가 발생했습니다: ${error.localizedMessage ?: error.message}"
@@ -173,5 +460,10 @@ class MainViewModel : ViewModel() {
         }
         scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, outputStream)
         return Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        webSocketClient?.disconnect()
     }
 }

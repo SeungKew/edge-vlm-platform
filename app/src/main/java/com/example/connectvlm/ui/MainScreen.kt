@@ -6,6 +6,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,14 +36,18 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,11 +59,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.connectvlm.MainViewModel
+import com.example.connectvlm.data.ConnectionState
 
 @Composable
 fun MainScreen(
@@ -66,6 +74,11 @@ fun MainScreen(
 ) {
     val context = LocalContext.current
     var showEndpointDialog by remember { mutableStateOf(false) }
+    var isServerSettingsExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.loadSettings(context)
+    }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -94,7 +107,7 @@ fun MainScreen(
         Column(
             modifier = Modifier.fillMaxSize()
         ) {
-            // Header Bar (Green background, dark text centered like in ui2.png)
+            // Header Bar (Green background, dark text centered)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -125,9 +138,298 @@ fun MainScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
                     .verticalScroll(rememberScrollState())
             ) {
+                // IoT Edge Server Connection Card (Expandable)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFF8F9FA)),
+                    border = BorderStroke(1.dp, Color(0xFFE0E0E0))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable { isServerSettingsExpanded = !isServerSettingsExpanded }
+                            ) {
+                                val (statusColor, statusText) = when (viewModel.connectionState) {
+                                    ConnectionState.READY -> Color(0xFF2E7D32) to "온라인 (READY)"
+                                    ConnectionState.CONNECTED -> Color(0xFF1976D2) to "연결됨"
+                                    ConnectionState.CONNECTING -> Color(0xFFF57C00) to "연결 중..."
+                                    ConnectionState.DISCONNECTED -> Color(0xFFD32F2F) to "오프라인"
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .background(statusColor, CircleShape)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "서버: $statusText",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Black
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isServerSettingsExpanded) "▲ 접기" else "▼ 설정",
+                                    fontSize = 11.sp,
+                                    color = Color.Gray
+                                )
+                            }
+
+                            Button(
+                                onClick = { viewModel.toggleServerConnection(context) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (viewModel.connectionState == ConnectionState.DISCONNECTED) Color(0xFF2E7D32) else Color(0xFFD32F2F),
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Text(
+                                    text = if (viewModel.connectionState == ConnectionState.DISCONNECTED) "서버 연결" else "연결 해제",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        if (!isServerSettingsExpanded) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "ID: ${viewModel.deviceId} | 누르면 상세 설정이 열립니다.",
+                                fontSize = 11.sp,
+                                color = Color.Gray,
+                                modifier = Modifier.clickable { isServerSettingsExpanded = true }
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            // Device ID Field
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "장치 ID: ",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.DarkGray,
+                                    modifier = Modifier.width(80.dp)
+                                )
+                                OutlinedTextField(
+                                    value = viewModel.deviceId,
+                                    onValueChange = { viewModel.updateDeviceId(context, it) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 54.dp),
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            // Server WSS URL Field
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "서버 WSS: ",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.DarkGray,
+                                    modifier = Modifier.width(80.dp)
+                                )
+                                OutlinedTextField(
+                                    value = viewModel.serverWssUrl,
+                                    onValueChange = { viewModel.updateServerWssUrl(context, it) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 54.dp),
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            // Device Token Field
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "장치 토큰: ",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.DarkGray,
+                                    modifier = Modifier.width(80.dp)
+                                )
+                                OutlinedTextField(
+                                    value = viewModel.deviceToken,
+                                    onValueChange = { viewModel.updateDeviceToken(context, it) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 54.dp),
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Protocol Test (Report & Event) Card
+                var isProtocolTestExpanded by remember { mutableStateOf(false) }
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFF0F4F8)),
+                    border = BorderStroke(1.dp, Color(0xFFB0BEC5))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isProtocolTestExpanded = !isProtocolTestExpanded },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "프로토콜 테스트 (Report / Event)",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1565C0)
+                            )
+                            Text(
+                                text = if (isProtocolTestExpanded) "▲ 접기" else "▼ 펼치기",
+                                fontSize = 12.sp,
+                                color = Color.Gray
+                            )
+                        }
+
+                        if (isProtocolTestExpanded) {
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // 1. Report Testing
+                            Text(
+                                text = "주기적 보고 (Report) 테스트:",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.DarkGray
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = viewModel.reportText,
+                                    onValueChange = { viewModel.updateReportText(it) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 50.dp),
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    onClick = { viewModel.sendManualReport() },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF1565C0),
+                                        contentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(42.dp)
+                                ) {
+                                    Text("Report 전송", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            // 2. Event Testing
+                            Text(
+                                text = "이벤트 알림 (Event) 테스트:",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.DarkGray
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = viewModel.eventCode,
+                                    onValueChange = { viewModel.updateEventCode(it) },
+                                    singleLine = true,
+                                    label = { Text("Event Code", fontSize = 10.sp) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 50.dp),
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+                                )
+
+                                OutlinedTextField(
+                                    value = viewModel.eventSeverity,
+                                    onValueChange = { viewModel.updateEventSeverity(it) },
+                                    singleLine = true,
+                                    label = { Text("Severity", fontSize = 10.sp) },
+                                    modifier = Modifier
+                                        .width(110.dp)
+                                        .heightIn(min = 50.dp),
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = viewModel.eventText,
+                                    onValueChange = { viewModel.updateEventText(it) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 50.dp),
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    onClick = { viewModel.sendManualEvent() },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFFC62828),
+                                        contentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(42.dp)
+                                ) {
+                                    Text("Event 전송", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // "답변:" Section
                 Text(
                     text = "답변:",
@@ -137,11 +439,11 @@ fun MainScreen(
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
 
-                // Answer Output Box
+                // Answer Output Box (Reduced height to 140.dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(260.dp)
+                        .height(140.dp)
                         .border(1.5.dp, Color.Gray)
                         .background(Color.White)
                         .padding(12.dp)
@@ -155,7 +457,7 @@ fun MainScreen(
                         ) {
                             if (viewModel.answerText.isEmpty()) {
                                 Text(
-                                    text = "LLM 응답이 여기에 표시됩니다.",
+                                    text = "LLM 응답 또는 서버 질의 응답이 여기에 표시됩니다.",
                                     color = Color.LightGray,
                                     fontSize = 15.sp
                                 )
@@ -171,7 +473,74 @@ fun MainScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // "서버 통신 로그:" Section Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "서버 통신 로그:",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Black
+                    )
+                    TextButton(
+                        onClick = { viewModel.clearWsLogs() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("로그 지우기", fontSize = 12.sp, color = Color.Gray)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // Real-time Server Communication Log Box (Dark terminal style)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .border(1.5.dp, Color.DarkGray, RoundedCornerShape(4.dp))
+                        .background(Color(0xFF1E1E1E))
+                        .padding(10.dp)
+                ) {
+                    val logScrollState = rememberScrollState()
+
+                    LaunchedEffect(viewModel.wsLogs.size) {
+                        if (viewModel.wsLogs.isNotEmpty()) {
+                            logScrollState.animateScrollTo(logScrollState.maxValue)
+                        }
+                    }
+
+                    SelectionContainer {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(logScrollState)
+                        ) {
+                            if (viewModel.wsLogs.isEmpty()) {
+                                Text(
+                                    text = "실시간 서버 메시지가 여기에 표시됩니다.",
+                                    color = Color.Gray,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            } else {
+                                Text(
+                                    text = viewModel.wsLogs.joinToString("\n"),
+                                    color = Color(0xFF4CAF50),
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
 
                 // "질의:" Section
                 Text(
@@ -187,15 +556,15 @@ fun MainScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Top
                 ) {
-                    // Left Column: Image Picker + Rear Camera Button
+                    // Left Column: 2x Enlarged Image Picker (140dp) + Rear Camera Button
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.width(78.dp)
+                        modifier = Modifier.width(140.dp)
                     ) {
-                        // Image attachment (+) button or thumbnail preview
+                        // Image attachment (+) button or thumbnail preview (2x size: 140dp x 140dp)
                         Box(
                             modifier = Modifier
-                                .size(70.dp)
+                                .size(140.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xFFC8C8C8))
                                 .border(1.dp, Color.Gray, RoundedCornerShape(8.dp))
@@ -215,7 +584,7 @@ fun MainScreen(
                                 // Small Close Badge to remove image
                                 Box(
                                     modifier = Modifier
-                                        .size(20.dp)
+                                        .size(24.dp)
                                         .align(Alignment.TopEnd)
                                         .background(Color.Red, CircleShape)
                                         .clickable {
@@ -227,7 +596,7 @@ fun MainScreen(
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "이미지 삭제",
                                         tint = Color.White,
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                             } else {
@@ -235,7 +604,7 @@ fun MainScreen(
                                     imageVector = Icons.Default.Add,
                                     contentDescription = "이미지 첨부",
                                     tint = Color.Black,
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(56.dp)
                                 )
                             }
                         }
@@ -266,14 +635,14 @@ fun MainScreen(
                                 disabledContainerColor = Color.LightGray,
                                 disabledContentColor = Color.DarkGray
                             ),
-                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(36.dp)
+                                .height(38.dp)
                         ) {
                             Text(
                                 text = if (viewModel.isCapturingCamera) "촬영중..." else "후면카메라",
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
@@ -288,7 +657,7 @@ fun MainScreen(
                         onValueChange = { viewModel.updateQueryText(it) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(114.dp),
+                            .height(186.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             unfocusedBorderColor = Color.Gray,
                             focusedBorderColor = Color.DarkGray,
@@ -310,7 +679,7 @@ fun MainScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 90.dp), // Align with query text field
+                        .padding(start = 152.dp), // Align with query text field
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Button(
@@ -395,15 +764,15 @@ fun MainScreen(
                         onValueChange = { tempModelName = it },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Gemma-4-E4B-it") }
+                        placeholder = { Text("Qwen2-VL-2B") }
                     )
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.updateEndpointUrl(tempEndpoint)
-                        viewModel.updateModelName(tempModelName)
+                        viewModel.updateEndpointUrl(context, tempEndpoint)
+                        viewModel.updateModelName(context, tempModelName)
                         showEndpointDialog = false
                     }
                 ) {
