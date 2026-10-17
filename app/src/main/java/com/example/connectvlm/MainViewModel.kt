@@ -22,16 +22,29 @@ import com.example.connectvlm.data.ConnectionState
 import com.example.connectvlm.data.EdgeWebSocketClient
 import com.example.connectvlm.data.LlmApiClient
 import com.example.connectvlm.data.PendingQueue
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
+
+data class EventRule(
+    val id: String = UUID.randomUUID().toString(),
+    val eventCode: String,
+    val severity: String,
+    val conditionPrompt: String,
+    val isEnabled: Boolean = true
+)
 
 class MainViewModel : ViewModel() {
 
-    var queryText by mutableStateOf("첨부한 이미지에서 사람들이 무엇을 하고 있는지 설명해줘.")
+    var queryText by mutableStateOf("Describe")
         private set
 
     var selectedImageUri by mutableStateOf<Uri?>(null)
@@ -47,6 +60,12 @@ class MainViewModel : ViewModel() {
         private set
 
     var isCapturingCamera by mutableStateOf(false)
+        private set
+
+    var isVlmProcessing by mutableStateOf(false)
+        private set
+
+    var vlmStatusMessage by mutableStateOf("")
         private set
 
     var endpointUrl by mutableStateOf("http://localhost:8000/v1")
@@ -71,7 +90,39 @@ class MainViewModel : ViewModel() {
     var wsLogs by mutableStateOf<List<String>>(emptyList())
         private set
 
-    // Protocol Test States (Report / Event)
+    // Auto Periodic Report States
+    var isAutoReportEnabled by mutableStateOf(false)
+        private set
+
+    var autoReportIntervalMinutes by mutableStateOf(5) // 1, 5, 10, 30
+        private set
+
+    var reportPromptText by mutableStateOf("Describe")
+        private set
+
+    var lastReportStatus by mutableStateOf("아직 전송 안 됨")
+        private set
+
+    // Auto Event Detection States
+    var isAutoEventEnabled by mutableStateOf(false)
+        private set
+
+    var autoEventIntervalMinutes by mutableStateOf(1) // 1, 5, 10, 30
+        private set
+
+    var lastEventStatus by mutableStateOf("아직 감지 안 됨")
+        private set
+
+    // Multi-rule Event States
+    var eventRules by mutableStateOf<List<EventRule>>(
+        listOf(
+            EventRule("1", "smoke_suspected", "critical", "If you find smoke or fire, say yes or no.", true),
+            EventRule("2", "no_helmet", "warning", "If someone is not wearing a helmet, say yes or no.", true)
+        )
+    )
+        private set
+
+    // Protocol Manual Test States
     var reportText by mutableStateOf("작업자 2명이 관찰되며 특이사항은 없습니다.")
         private set
 
@@ -86,6 +137,8 @@ class MainViewModel : ViewModel() {
 
     private var webSocketClient: EdgeWebSocketClient? = null
     private var isInitialized = false
+    private var autoReportJob: Job? = null
+    private var autoEventJob: Job? = null
 
     fun addWsLog(message: String) {
         val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
@@ -108,17 +161,72 @@ class MainViewModel : ViewModel() {
         endpointUrl = prefs.getString("endpoint_url", "http://localhost:8000/v1") ?: "http://localhost:8000/v1"
         modelName = prefs.getString("model_name", "Qwen2-VL-2B") ?: "Qwen2-VL-2B"
 
+        isAutoReportEnabled = prefs.getBoolean("is_auto_report_enabled", false)
+        autoReportIntervalMinutes = prefs.getInt("auto_report_interval", 5)
+        reportPromptText = prefs.getString("report_prompt_text", "Describe") ?: "Describe"
+
+        isAutoEventEnabled = prefs.getBoolean("is_auto_event_enabled", false)
+        autoEventIntervalMinutes = prefs.getInt("auto_event_interval", 1)
+
+        val rulesJson = prefs.getString("event_rules_json", null)
+        if (!rulesJson.isNullOrEmpty()) {
+            try {
+                val jsonArray = JSONArray(rulesJson)
+                val loadedList = mutableListOf<EventRule>()
+                for (i in 0 until jsonArray.length()) {
+                    val item = jsonArray.getJSONObject(i)
+                    loadedList.add(
+                        EventRule(
+                            id = item.optString("id", UUID.randomUUID().toString()),
+                            eventCode = item.optString("eventCode", "custom_event"),
+                            severity = item.optString("severity", "warning"),
+                            conditionPrompt = item.optString("conditionPrompt", ""),
+                            isEnabled = item.optBoolean("isEnabled", true)
+                        )
+                    )
+                }
+                eventRules = loadedList
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+
         initWebSocket(context)
+
+        if (isAutoReportEnabled) {
+            startAutoReportTimer(context)
+        }
+        if (isAutoEventEnabled) {
+            startAutoEventTimer(context)
+        }
     }
 
     private fun saveSettings(context: Context) {
         val prefs: SharedPreferences = context.getSharedPreferences("connect_vlm_prefs", Context.MODE_PRIVATE)
+
+        val jsonArray = JSONArray()
+        for (rule in eventRules) {
+            jsonArray.put(JSONObject().apply {
+                put("id", rule.id)
+                put("eventCode", rule.eventCode)
+                put("severity", rule.severity)
+                put("conditionPrompt", rule.conditionPrompt)
+                put("isEnabled", rule.isEnabled)
+            })
+        }
+
         prefs.edit().apply {
             putString("device_id", deviceId)
             putString("server_wss_url", serverWssUrl)
             putString("device_token", deviceToken)
             putString("endpoint_url", endpointUrl)
             putString("model_name", modelName)
+            putBoolean("is_auto_report_enabled", isAutoReportEnabled)
+            putInt("auto_report_interval", autoReportIntervalMinutes)
+            putString("report_prompt_text", reportPromptText)
+            putBoolean("is_auto_event_enabled", isAutoEventEnabled)
+            putInt("auto_event_interval", autoEventIntervalMinutes)
+            putString("event_rules_json", jsonArray.toString())
             apply()
         }
     }
@@ -145,6 +253,236 @@ class MainViewModel : ViewModel() {
             this.deviceToken = this@MainViewModel.deviceToken
             this.vlmModelName = this@MainViewModel.modelName
         }
+    }
+
+    fun toggleAutoReport(context: Context, enabled: Boolean) {
+        isAutoReportEnabled = enabled
+        saveSettings(context)
+        if (enabled) {
+            startAutoReportTimer(context)
+        } else {
+            stopAutoReportTimer()
+        }
+    }
+
+    fun updateAutoReportInterval(context: Context, minutes: Int) {
+        autoReportIntervalMinutes = minutes
+        saveSettings(context)
+        if (isAutoReportEnabled) {
+            startAutoReportTimer(context)
+        }
+    }
+
+    fun updateReportPromptText(context: Context, prompt: String) {
+        reportPromptText = prompt
+        saveSettings(context)
+    }
+
+    fun toggleAutoEvent(context: Context, enabled: Boolean) {
+        isAutoEventEnabled = enabled
+        saveSettings(context)
+        if (enabled) {
+            startAutoEventTimer(context)
+        } else {
+            stopAutoEventTimer()
+        }
+    }
+
+    fun updateAutoEventInterval(context: Context, minutes: Int) {
+        autoEventIntervalMinutes = minutes
+        saveSettings(context)
+        if (isAutoEventEnabled) {
+            startAutoEventTimer(context)
+        }
+    }
+
+    fun addEventRule(context: Context, code: String, severity: String, prompt: String) {
+        val newRule = EventRule(
+            eventCode = code.ifBlank { "custom_event" },
+            severity = severity,
+            conditionPrompt = prompt
+        )
+        eventRules = eventRules + newRule
+        saveSettings(context)
+    }
+
+    fun toggleEventRule(context: Context, ruleId: String) {
+        eventRules = eventRules.map { rule ->
+            if (rule.id == ruleId) rule.copy(isEnabled = !rule.isEnabled) else rule
+        }
+        saveSettings(context)
+    }
+
+    fun deleteEventRule(context: Context, ruleId: String) {
+        eventRules = eventRules.filter { it.id != ruleId }
+        saveSettings(context)
+    }
+
+    private fun startAutoReportTimer(context: Context) {
+        stopAutoReportTimer()
+        autoReportJob = viewModelScope.launch {
+            while (isAutoReportEnabled) {
+                runAutoReportScan(context)
+                delay(autoReportIntervalMinutes * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun stopAutoReportTimer() {
+        autoReportJob?.cancel()
+        autoReportJob = null
+    }
+
+    private fun runAutoReportScan(context: Context) {
+        if (reportPromptText.isBlank()) {
+            lastReportStatus = "보고 프롬프트가 비어있어 스캔 건너뜀"
+            return
+        }
+
+        if (isLoading || isVlmProcessing) return
+
+        val permissionCheck = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+        if (permissionCheck != PackageManager.PERMISSION_GRANTED) {
+            lastReportStatus = "카메라 권한 없음으로 스캔 실패"
+            return
+        }
+
+        isVlmProcessing = true
+        vlmStatusMessage = "주기 보고서 분석 중"
+        lastReportStatus = "⏳ VLM 촬영 및 분석 중..."
+
+        val startTime = System.currentTimeMillis()
+        val captureTimestamp = webSocketClient?.nowIso() ?: startTime.toString()
+
+        CameraHelper.captureSilentRearPhoto(
+            context = context,
+            onPhotoCaptured = { bitmap ->
+                selectedImageUri = null
+                selectedImageBitmap = bitmap
+
+                viewModelScope.launch {
+                    val base64Image = bitmapToBase64(bitmap)
+                    val result = LlmApiClient.sendChatCompletion(
+                        endpointUrl = endpointUrl,
+                        modelName = modelName,
+                        prompt = reportPromptText,
+                        imageBase64 = base64Image
+                    )
+
+                    val durationMs = System.currentTimeMillis() - startTime
+
+                    result.fold(
+                        onSuccess = { responseText ->
+                            answerText = responseText
+                            val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                            lastReportStatus = "✓ $timeStr 전송 완료"
+
+                            webSocketClient?.sendReport(
+                                text = responseText,
+                                captureTimestamp = captureTimestamp,
+                                inferenceMs = durationMs
+                            )
+                        },
+                        onFailure = { error ->
+                            lastReportStatus = "오류: ${error.localizedMessage}"
+                        }
+                    )
+                    isVlmProcessing = false
+                }
+            },
+            onError = { err ->
+                lastReportStatus = "카메라 촬영 실패: ${err.localizedMessage}"
+                isVlmProcessing = false
+            }
+        )
+    }
+
+    private fun startAutoEventTimer(context: Context) {
+        stopAutoEventTimer()
+        autoEventJob = viewModelScope.launch {
+            while (isAutoEventEnabled) {
+                runAutoEventScan(context)
+                delay(autoEventIntervalMinutes * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun stopAutoEventTimer() {
+        autoEventJob?.cancel()
+        autoEventJob = null
+    }
+
+    private fun runAutoEventScan(context: Context) {
+        val activeRules = eventRules.filter { it.isEnabled && it.conditionPrompt.isNotBlank() }
+        if (activeRules.isEmpty()) {
+            lastEventStatus = "활성화된 감지 규칙이 없음"
+            return
+        }
+
+        if (isLoading || isVlmProcessing) return
+
+        val permissionCheck = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+        if (permissionCheck != PackageManager.PERMISSION_GRANTED) {
+            lastEventStatus = "카메라 권한 없음으로 스캔 실패"
+            return
+        }
+
+        isVlmProcessing = true
+        vlmStatusMessage = "이상 감지 분석 중"
+        lastEventStatus = "⏳ VLM 이벤트 분석 중..."
+
+        val startTime = System.currentTimeMillis()
+        val captureTimestamp = webSocketClient?.nowIso() ?: startTime.toString()
+
+        CameraHelper.captureSilentRearPhoto(
+            context = context,
+            onPhotoCaptured = { bitmap ->
+                selectedImageUri = null
+                selectedImageBitmap = bitmap
+
+                viewModelScope.launch {
+                    val base64Image = bitmapToBase64(bitmap)
+                    var triggeredCount = 0
+
+                    for (rule in activeRules) {
+                        val result = LlmApiClient.sendChatCompletion(
+                            endpointUrl = endpointUrl,
+                            modelName = modelName,
+                            prompt = rule.conditionPrompt,
+                            imageBase64 = base64Image
+                        )
+
+                        result.fold(
+                            onSuccess = { responseText ->
+                                if (responseText.contains("yes", ignoreCase = true)) {
+                                    triggeredCount++
+                                    webSocketClient?.sendEvent(
+                                        eventCode = rule.eventCode,
+                                        severity = rule.severity,
+                                        text = "이벤트 감지 [${rule.eventCode}]: $responseText",
+                                        captureTimestamp = captureTimestamp
+                                    )
+                                    addWsLog("🚨 Event 발생 [${rule.eventCode}]: $responseText")
+                                } else {
+                                    addWsLog("Event 스캔 [${rule.eventCode}]: no (미발생)")
+                                }
+                            },
+                            onFailure = { error ->
+                                addWsLog("Event 스캔 [${rule.eventCode}] 오류: ${error.localizedMessage}")
+                            }
+                        )
+                    }
+
+                    val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                    lastEventStatus = "✓ $timeStr 스캔 완료 (발생: ${triggeredCount}건)"
+                    isVlmProcessing = false
+                }
+            },
+            onError = { err ->
+                lastEventStatus = "카메라 촬영 실패: ${err.localizedMessage}"
+                isVlmProcessing = false
+            }
+        )
     }
 
     fun updateDeviceId(context: Context, newId: String) {
@@ -249,17 +587,19 @@ class MainViewModel : ViewModel() {
             }
         }
 
-        if (isLoading) {
+        if (isLoading || isVlmProcessing) {
             webSocketClient?.sendQueryResultError(requestId, "DEVICE_BUSY", "추론 작업이 진행 중입니다.")
             return
         }
 
         isLoading = true
+        isVlmProcessing = true
+        vlmStatusMessage = "서버 질의 추론 중"
         queryText = prompt
         answerText = "서버 질의 수신 - 카메라 프레임 취득 및 VLM 분석 중..."
 
         val startTime = System.currentTimeMillis()
-        val captureTimestamp = webSocketClient?.nowIso() ?: System.currentTimeMillis().toString()
+        val captureTimestamp = webSocketClient?.nowIso() ?: startTime.toString()
 
         val permissionCheck = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
         if (permissionCheck == PackageManager.PERMISSION_GRANTED) {
@@ -276,6 +616,7 @@ class MainViewModel : ViewModel() {
                         executeLlmInferenceForQuery(requestId, prompt, fallbackBitmap, startTime, captureTimestamp)
                     } else {
                         isLoading = false
+                        isVlmProcessing = false
                         answerText = "오류 발생: CAMERA_UNAVAILABLE - ${error.localizedMessage}"
                         webSocketClient?.sendQueryResultError(requestId, "CAMERA_UNAVAILABLE", "카메라 프레임을 취득할 수 없습니다.")
                     }
@@ -287,6 +628,7 @@ class MainViewModel : ViewModel() {
                 executeLlmInferenceForQuery(requestId, prompt, fallbackBitmap, startTime, captureTimestamp)
             } else {
                 isLoading = false
+                isVlmProcessing = false
                 answerText = "오류 발생: CAMERA_UNAVAILABLE - 카메라 권한 없음"
                 webSocketClient?.sendQueryResultError(requestId, "CAMERA_UNAVAILABLE", "카메라 권한이 없습니다.")
             }
@@ -333,6 +675,7 @@ class MainViewModel : ViewModel() {
             )
 
             isLoading = false
+            isVlmProcessing = false
         }
     }
 
@@ -376,9 +719,11 @@ class MainViewModel : ViewModel() {
     }
 
     fun sendQuery() {
-        if (isLoading) return
+        if (isLoading || isVlmProcessing) return
 
         isLoading = true
+        isVlmProcessing = true
+        vlmStatusMessage = "수동 질의 분석 중"
         answerText = "답변 생성중..."
 
         val prompt = queryText
@@ -403,7 +748,6 @@ class MainViewModel : ViewModel() {
             result.fold(
                 onSuccess = { responseContent ->
                     answerText = responseContent
-                    // Send report to WebSocket server if connected
                     webSocketClient?.sendReport(
                         text = responseContent,
                         captureTimestamp = captureTimestamp,
@@ -416,6 +760,7 @@ class MainViewModel : ViewModel() {
             )
 
             isLoading = false
+            isVlmProcessing = false
         }
     }
 
@@ -425,6 +770,7 @@ class MainViewModel : ViewModel() {
         selectedImageBitmap = null
         answerText = ""
         isLoading = false
+        isVlmProcessing = false
     }
 
     private fun loadBitmapFromUri(context: Context, uri: Uri): Bitmap? {
@@ -464,6 +810,8 @@ class MainViewModel : ViewModel() {
 
     override fun onCleared() {
         super.onCleared()
+        stopAutoReportTimer()
+        stopAutoEventTimer()
         webSocketClient?.disconnect()
     }
 }
