@@ -1,0 +1,245 @@
+"""SQLite persistence. Protocol SS10 tables + M1 startup reset (SRV-005, P-15)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import sqlite3
+import threading
+from datetime import datetime, timezone
+
+_lock = threading.Lock()
+
+
+def utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS devices (
+  device_id TEXT PRIMARY KEY,
+  name TEXT DEFAULT '',
+  token_hash TEXT NOT NULL,
+  last_seen_at TEXT,
+  connection_state TEXT NOT NULL DEFAULT 'offline',
+  app_version TEXT
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  device_timestamp TEXT,
+  received_at TEXT NOT NULL,
+  UNIQUE(device_id, message_id)
+);
+CREATE TABLE IF NOT EXISTS queries (
+  request_id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  status TEXT NOT NULL,
+  answer TEXT,
+  error_code TEXT,
+  created_at TEXT NOT NULL,
+  completed_at TEXT,
+  expires_at TEXT NOT NULL
+);
+"""
+
+
+class Database:
+    def __init__(self, path: str):
+        self.path = path
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        with _lock, self.conn:
+            self.conn.executescript(SCHEMA)
+
+    # -- startup reset (P-15 / SRV-005): offline + fail unfinished queries --
+    def reset_for_startup(self) -> None:
+        now = utcnow_iso()
+        with _lock, self.conn:
+            self.conn.execute("UPDATE devices SET connection_state='offline'")
+            self.conn.execute(
+                "UPDATE queries SET status='failed', error_code='INTERNAL_ERROR',"
+                " completed_at=? WHERE status IN ('pending','accepted')",
+                (now,),
+            )
+
+    # -- devices --
+    def upsert_device(self, device_id: str, token: str, name: str = "") -> None:
+        with _lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO devices (device_id, name, token_hash) VALUES (?,?,?)"
+                " ON CONFLICT(device_id) DO UPDATE SET token_hash=excluded.token_hash,"
+                " name=excluded.name",
+                (device_id, name, hash_token(token)),
+            )
+
+    def get_device(self, device_id: str) -> dict | None:
+        with _lock:
+            row = self.conn.execute(
+                "SELECT * FROM devices WHERE device_id=?", (device_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def verify_device_token(self, device_id: str, token: str) -> bool:
+        dev = self.get_device(device_id)
+        if not dev:
+            return False
+        return secrets.compare_digest(dev["token_hash"], hash_token(token))
+
+    def set_online(self, device_id: str, app_version: str | None) -> None:
+        with _lock, self.conn:
+            self.conn.execute(
+                "UPDATE devices SET connection_state='online', last_seen_at=?,"
+                " app_version=? WHERE device_id=?",
+                (utcnow_iso(), app_version, device_id),
+            )
+
+    def set_offline(self, device_id: str) -> None:
+        with _lock, self.conn:
+            self.conn.execute(
+                "UPDATE devices SET connection_state='offline', last_seen_at=?"
+                " WHERE device_id=?",
+                (utcnow_iso(), device_id),
+            )
+
+    def touch(self, device_id: str) -> None:
+        with _lock, self.conn:
+            self.conn.execute(
+                "UPDATE devices SET last_seen_at=? WHERE device_id=?",
+                (utcnow_iso(), device_id),
+            )
+
+    def list_devices(self) -> list[dict]:
+        with _lock:
+            rows = self.conn.execute(
+                "SELECT device_id, name, connection_state, last_seen_at, app_version"
+                " FROM devices ORDER BY device_id"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # -- messages: returns True if inserted, False if duplicate --
+    def insert_message(
+        self,
+        device_id: str,
+        message_id: str,
+        type_: str,
+        payload: dict,
+        device_timestamp: str,
+    ) -> bool:
+        try:
+            with _lock, self.conn:
+                self.conn.execute(
+                    "INSERT INTO messages (device_id, message_id, type, payload_json,"
+                    " device_timestamp, received_at) VALUES (?,?,?,?,?,?)",
+                    (
+                        device_id,
+                        message_id,
+                        type_,
+                        json.dumps(payload, ensure_ascii=False),
+                        device_timestamp,
+                        utcnow_iso(),
+                    ),
+                )
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+    def count_message(self, device_id: str, message_id: str) -> int:
+        with _lock:
+            row = self.conn.execute(
+                "SELECT COUNT(*) c FROM messages WHERE device_id=? AND message_id=?",
+                (device_id, message_id),
+            ).fetchone()
+        return int(row["c"])
+
+    def list_reports(
+        self, device_id: str | None, limit: int, types: tuple[str, ...] = ("report", "event")
+    ) -> list[dict]:
+        q = "SELECT * FROM messages"
+        args: list = []
+        clauses = [f"type IN ({','.join('?' * len(types))})"]
+        args.extend(types)
+        if device_id:
+            clauses.append("device_id=?")
+            args.append(device_id)
+        q += " WHERE " + " AND ".join(clauses) + " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        with _lock:
+            rows = self.conn.execute(q, args).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["payload"] = json.loads(d.pop("payload_json"))
+            out.append(d)
+        return out
+
+    # -- queries --
+    def create_query(
+        self, request_id: str, device_id: str, prompt: str, expires_at: str
+    ) -> None:
+        with _lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO queries (request_id, device_id, prompt, status,"
+                " created_at, expires_at) VALUES (?,?,?,?,?,?)",
+                (request_id, device_id, prompt, "pending", utcnow_iso(), expires_at),
+            )
+
+    def get_query(self, request_id: str) -> dict | None:
+        with _lock:
+            row = self.conn.execute(
+                "SELECT * FROM queries WHERE request_id=?", (request_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_query_accepted(self, request_id: str) -> bool:
+        """pending -> accepted. Returns False if not pending (late/terminal)."""
+        with _lock, self.conn:
+            cur = self.conn.execute(
+                "UPDATE queries SET status='accepted' WHERE request_id=?"
+                " AND status='pending'",
+                (request_id,),
+            )
+        return cur.rowcount == 1
+
+    def finish_query(
+        self, request_id: str, status: str, answer: str | None, error_code: str | None
+    ) -> bool:
+        """Terminal transition only; late results ignored (NFR-004)."""
+        now = utcnow_iso()
+        with _lock, self.conn:
+            cur = self.conn.execute(
+                "UPDATE queries SET status=?, answer=?, error_code=?,"
+                " completed_at=? WHERE request_id=?"
+                " AND status IN ('pending','accepted')",
+                (status, answer, error_code, now, request_id),
+            )
+        return cur.rowcount == 1
+
+    def sweep_timeouts(self) -> int:
+        now = utcnow_iso()
+        with _lock, self.conn:
+            cur = self.conn.execute(
+                "UPDATE queries SET status='timed_out', error_code='QUERY_TIMEOUT',"
+                " completed_at=? WHERE status IN ('pending','accepted')"
+                " AND expires_at <= ?",
+                (now, now),
+            )
+        return cur.rowcount
+
+    def fail_device_queries(self, device_id: str) -> int:
+        now = utcnow_iso()
+        with _lock, self.conn:
+            cur = self.conn.execute(
+                "UPDATE queries SET status='failed', error_code='DEVICE_OFFLINE',"
+                " completed_at=? WHERE device_id=? AND status IN ('pending','accepted')",
+                (now, device_id),
+            )
+        return cur.rowcount

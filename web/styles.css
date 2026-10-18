@@ -1,0 +1,14 @@
+body { font-family: sans-serif; margin: 0; background: #f4f4f4; }
+header { display: flex; justify-content: space-between; align-items: center;
+  padding: 0.6rem 1rem; background: #222; color: #fff; }
+header h1 { font-size: 1.1rem; margin: 0; }
+main { max-width: 720px; margin: 0 auto; padding: 1rem; }
+.card { background: #fff; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+.error { color: #b00020; }
+.online { color: green; } .offline { color: #888; }
+table { width: 100%; border-collapse: collapse; }
+th, td { border-bottom: 1px solid #ddd; padding: 0.4rem; text-align: left; font-size: 0.9rem; }
+input, select, button { font-size: 1rem; padding: 0.4rem; margin: 0.2rem 0; }
+#prompt { width: 70%; }
+.note { font-size: 0.8rem; color: #555; }
+@media (max-width: 600px) { #prompt { width: 100%; } }

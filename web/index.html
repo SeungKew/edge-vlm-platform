@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edge VLM 관리자</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header>
+  <h1>Edge VLM 관리자</h1>
+  <div id="auth-area">
+    <button id="logout-btn" hidden>로그아웃</button>
+  </div>
+</header>
+<main>
+  <section id="login-section" class="card">
+    <h2>로그인</h2>
+    <form id="login-form">
+      <label>사용자 <input id="username" autocomplete="username" value="admin"></label>
+      <label>비밀번호 <input id="password" type="password" autocomplete="current-password"></label>
+      <button type="submit">로그인</button>
+    </form>
+    <p id="login-error" class="error" role="alert"></p>
+  </section>
+
+  <section id="dash" hidden>
+    <div class="card">
+      <label>장치 선택
+        <select id="device-select"></select>
+      </label>
+      <p id="device-status">장치를 선택하세요.</p>
+    </div>
+
+    <div class="card">
+      <h2>실시간 현장 질문</h2>
+      <form id="query-form">
+        <input id="prompt" maxlength="2000" placeholder="예: 현재 화면에 사람이 몇 명 있습니까?">
+        <button id="ask-btn" type="submit">질문하기</button>
+      </form>
+      <p id="query-status" aria-live="polite"></p>
+      <p id="query-answer"></p>
+    </div>
+
+    <div class="card">
+      <h2>최근 보고 및 이벤트</h2>
+      <button id="refresh-btn" type="button">새로고침</button>
+      <table>
+        <thead><tr><th>시간</th><th>종류</th><th>내용</th></tr></thead>
+        <tbody id="report-rows"></tbody>
+      </table>
+      <p id="report-empty" hidden>표시할 보고가 없습니다.</p>
+    </div>
+
+    <p class="note">VLM 추정은 현장 안전 확정 판정이 아니며 관리자 확인이 필요합니다.</p>
+    <p id="global-error" class="error" role="alert"></p>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>
