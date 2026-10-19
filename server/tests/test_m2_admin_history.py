@@ -109,7 +109,7 @@ def test_wipe_ui_source_pins():
     web_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "web")
     js = open(os.path.join(web_dir, "app.js"), encoding="utf-8").read()
     html = open(os.path.join(web_dir, "index.html"), encoding="utf-8").read()
-    assert 'before_id=' in js and 'loadReportPage(false, true)' in js
+    assert 'before_id=' in js and 'function loadOlder' in js
     assert 'e.target.value !== "삭제"' in js  # typed confirmation
     assert 'DELETE", { method: "DELETE"' in js or 'method: "DELETE"' in js
     for el in ("more-btn", "delete-btn", "delete-dialog", "detail-dialog",

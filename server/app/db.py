@@ -49,6 +49,11 @@ CREATE TABLE IF NOT EXISTS queries (
   completed_at TEXT,
   expires_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS device_status (
+  device_id TEXT PRIMARY KEY,
+  payload_json TEXT NOT NULL,
+  received_at TEXT NOT NULL
+);
 """
 
 
@@ -118,12 +123,34 @@ class Database:
             )
 
     def list_devices(self) -> list[dict]:
+        """E-03: additive field `status` (latest snapshot) on top of legacy fields."""
         with _lock:
             rows = self.conn.execute(
-                "SELECT device_id, name, connection_state, last_seen_at, app_version"
-                " FROM devices ORDER BY device_id"
+                "SELECT d.device_id, d.name, d.connection_state, d.last_seen_at,"
+                " d.app_version, s.payload_json AS status_json, s.received_at AS status_received_at"
+                " FROM devices d LEFT JOIN device_status s ON s.device_id = d.device_id"
+                " ORDER BY d.device_id"
             ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = {k: r[k] for k in ("device_id", "name", "connection_state", "last_seen_at", "app_version")}
+            if r["status_json"]:
+                st = json.loads(r["status_json"])
+                st["received_at"] = r["status_received_at"]
+                d["status"] = st
+            else:
+                d["status"] = None
+            out.append(d)
+        return out
+
+    def store_status(self, device_id: str, payload: dict) -> None:
+        with _lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO device_status (device_id, payload_json, received_at) VALUES (?,?,?)"
+                " ON CONFLICT(device_id) DO UPDATE SET payload_json=excluded.payload_json,"
+                " received_at=excluded.received_at",
+                (device_id, json.dumps(payload, ensure_ascii=False), utcnow_iso()),
+            )
 
     # -- messages: returns True if inserted, False if duplicate --
     def insert_message(

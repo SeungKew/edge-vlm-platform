@@ -3,18 +3,67 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Edge VLM 관리자</title>
+<title>Edge VLM 관제</title>
 <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-<header>
-  <h1>Edge VLM 관리자</h1>
-  <div id="auth-area">
-    <button id="logout-btn" hidden>로그아웃</button>
-  </div>
+<aside id="alarm-banner" hidden>
+  <span id="alarm-text"></span>
+  <button id="alarm-dismiss" type="button">확인</button>
+</aside>
+
+<header id="topbar">
+  <h1>Edge VLM 관제</h1>
+  <span id="online-count" class="chip">-</span>
+  <button id="alarm-btn" type="button" title="미처리 알림" class="chip" hidden></button>
+  <span id="poll-info" class="muted"></span>
+  <span class="spacer"></span>
+  <button id="sound-toggle" type="button" title="경고음 켜기/끄기"></button>
+  <button id="fullscreen-btn" type="button" title="전체화면">⛶</button>
+  <div id="auth-area"><button id="logout-btn" hidden>로그아웃</button></div>
 </header>
+
+<main id="dash" hidden>
+  <p id="device-status" class="muted"></p>
+  <section class="layout">
+    <div class="card grow" id="devices-card">
+      <h2>장치 현황</h2>
+      <div id="device-grid"></div>
+    </div>
+    <div class="card side">
+      <h2>실시간 질의</h2>
+      <div class="qsel">
+        <label>장치
+          <select id="device-select"></select>
+        </label>
+      </div>
+      <form id="query-form">
+        <input id="prompt" maxlength="2000" placeholder="예: 현재 화면에 사람이 몇 명 있습니까?">
+        <button id="ask-btn" type="submit">질문하기</button>
+      </form>
+      <p id="query-status" aria-live="polite"></p>
+      <div id="query-answer" class="md-body"></div>
+    </div>
+  </section>
+  <section class="card timeline-card">
+    <h2>보고·이벤트 타임라인</h2>
+    <table>
+      <thead><tr><th>시간</th><th>장치</th><th>종류</th><th>내용</th></tr></thead>
+      <tbody id="report-rows"></tbody>
+    </table>
+    <p id="report-empty" hidden>표시할 보고가 없습니다.</p>
+  </section>
+  <section class="bottombar">
+    <button id="refresh-btn" type="button">새로고침</button>
+    <button id="more-btn" type="button" hidden>이전 기록 더 보기</button>
+    <button id="delete-btn" class="danger" type="button">모든 기록 삭제</button>
+  </section>
+  <p id="global-error" class="error" role="alert"></p>
+  <p class="note">VLM 추정은 현장 안전 확정 판정이 아니며 관제사 확인이 필요합니다.</p>
+</main>
+
 <main>
-  <section id="login-section" class="card">
+  <section id="login-section" class="card narrow">
     <h2>로그인</h2>
     <form id="login-form">
       <label>사용자 <input id="username" autocomplete="username" value="admin"></label>
@@ -23,43 +72,8 @@
     </form>
     <p id="login-error" class="error" role="alert"></p>
   </section>
-
-  <section id="dash" hidden>
-    <div class="card">
-      <label>장치 선택
-        <select id="device-select"></select>
-      </label>
-      <p id="device-status">장치를 선택하세요.</p>
-    </div>
-
-    <div class="card">
-      <h2>실시간 현장 질문</h2>
-      <form id="query-form">
-        <input id="prompt" maxlength="2000" placeholder="예: 현재 화면에 사람이 몇 명 있습니까?">
-        <button id="ask-btn" type="submit">질문하기</button>
-      </form>
-      <p id="query-status" aria-live="polite"></p>
-      <p id="query-answer"></p>
-    </div>
-
-    <div class="card">
-      <h2>최근 보고 및 이벤트</h2>
-      <div class="toolbar">
-        <button id="refresh-btn" type="button">새로고침</button>
-        <button id="delete-btn" class="danger" type="button">모든 기록 삭제</button>
-      </div>
-      <table>
-        <thead><tr><th>시간</th><th>종류</th><th>내용</th></tr></thead>
-        <tbody id="report-rows"></tbody>
-      </table>
-      <p id="report-empty" hidden>표시할 보고가 없습니다.</p>
-      <button id="more-btn" type="button" hidden>이전 기록 더 보기</button>
-    </div>
-
-    <p class="note">VLM 추정은 현장 안전 확정 판정이 아니며 관리자 확인이 필요합니다.</p>
-    <p id="global-error" class="error" role="alert"></p>
-  </section>
 </main>
+
 <dialog id="detail-dialog">
   <div class="dialog-head">
     <strong id="detail-title"></strong>

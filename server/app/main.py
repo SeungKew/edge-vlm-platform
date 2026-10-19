@@ -338,7 +338,8 @@ async def _handle_device_message(device_id: str, ws: WebSocket, msg: dict) -> No
         await ws.send_text(json.dumps(ack, ensure_ascii=False))
         log.info("stored type=%s device=%s duplicate=%s", mtype, device_id, not inserted)
     elif mtype == "status":
-        return  # best-effort, no ACK (SS7.2); last_seen already touched
+        store.store_status(device_id, msg["payload"])  # E-03 snapshot, still no ACK (SS7.2)
+        return
     elif mtype == "ack":
         # device accepts a query -> pending -> accepted (SS8.1)
         rid = msg["request_id"]

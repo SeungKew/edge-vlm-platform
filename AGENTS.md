@@ -1,6 +1,6 @@
 # AGENTS.md — edge-vlm
 
-> M2 done (2026-10-14): + `web/` admin UI served same-process (`/`), 30 tests. M2 extension (2026-10-19): report keyset paging (`before_id`) + admin history wipe `DELETE /api/v1/messages` — see `docs/decisions.md` E-01/E-02, 39 tests (incl. Markdown answer readability renderer). Start at M3; do not build real VLM / infra until gated.
+> M2 done (2026-10-14): + `web/` admin UI served same-process (`/`), 30 tests. M2 ext (2026-10-19): keyset paging + history wipe (E-01/E-02) + **v0.2 control-room dashboard** — device cards w/ live status, merged timeline, critical alarm banner+WebAudio, 5s REST polling (E-03 status snapshot table + additive `status` field on devices). 45 tests. Older UI replaced; return to v0.1 via git tag if needed. Start at M3; do not build real VLM / infra until gated.
 
 ## Source of truth (in order)
 

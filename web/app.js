@@ -1,7 +1,8 @@
-/* M2 admin UI: login -> devices -> reports -> query POST 202 -> 1s GET poll. */
+/* v0.2 control-room dashboard (vanilla JS). REST polling only; WS contract untouched. */
 "use strict";
 const $ = (id) => document.getElementById(id);
 const TERMINAL = new Set(["completed", "failed", "timed_out"]);
+const PAGE_SIZE = 50;
 const ERR_KO = {
   DEVICE_OFFLINE: "장치가 오프라인입니다. 연결 후 다시 시도하세요.",
   DEVICE_BUSY: "장치가 다른 질의를 처리 중입니다. 잠시 후 다시 시도하세요.",
@@ -12,20 +13,26 @@ const ERR_KO = {
   INVALID_PAYLOAD: "입력 값을 확인하세요.",
   INTERNAL_ERROR: "서버 오류입니다. 서버 로그를 확인하세요.",
 };
-let pollTimer = null, refreshTimer = null, activeRequest = null;
+
+// state
+let pollTimer = null, activeRequest = null, dashTimer = null;
+let maxSeenId = null, oldestLoadedId = null; // timeline cursors (top-incremental / bottom-older)
+let unread = 0, devicesCache = [], latestByDev = new Map();
+let soundOn = localStorage.getItem("edge_sound") !== "off";
+let audioCtx = null;
 
 const token = () => sessionStorage.getItem("edge_admin_token");
 function authHeaders() {
   return { "Content-Type": "application/json", "Authorization": `Bearer ${token()}` };
 }
-// Minimal, XSS-safe markdown-lite renderer (VLM answers come in Markdown).
-// Escape ALL input first, then apply our own tags only.
-function escHTML(s) {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
+function fail(msg) { $("global-error").textContent = msg || ""; }
+function toKo(code, fallback) { return ERR_KO[code] || fallback || "요청에 실패했습니다."; }
+
+// XSS-safe markdown-lite (render then only our tags)
+function escHTML(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
 function mdLite(text) {
   const out = [];
-  let list = null; // null | "ul" | "ol"
+  let list = null;
   const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
   for (const raw of String(text).split("\n")) {
     const ind = raw.match(/^\s*/)[0].length;
@@ -38,17 +45,23 @@ function mdLite(text) {
       if (list !== want) { closeList(); out.push(`<${list = want} class="mlist">`); }
       const pad = ind >= 2 ? ` style="margin-left:${Math.min(ind, 8)}ch"` : "";
       out.push(`<li${pad}>${(mNum || mBul)[1]}</li>`);
-    } else {
-      closeList();
-      out.push(`<p>${line}</p>`);
-    }
+    } else { closeList(); out.push(`<p>${line}</p>`); }
   }
   closeList();
   return out.join("");
 }
 function renderMD(id, text) { $(id).innerHTML = mdLite(text); }
-function fail(msg) { $("global-error").textContent = msg; }
-function toKo(code, fallback) { return ERR_KO[code] || fallback || "요청에 실패했습니다."; }
+
+function rel(ts) {
+  if (!ts) return "-";
+  const t = Date.parse(ts);
+  if (isNaN(t)) return "-";
+  let s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return `${Math.floor(s)}초 전`;
+  if (s < 3600) return `${Math.floor(s / 60)}분 전`;
+  if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
+  return `${Math.floor(s / 86400)}일 전`;
+}
 
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
@@ -56,50 +69,85 @@ async function api(path, opts = {}) {
   return r;
 }
 
-function showLogin() {
-  stopPolling(); clearInterval(refreshTimer);
-  sessionStorage.removeItem("edge_admin_token");
-  $("dash").hidden = true; $("login-section").hidden = false; $("logout-btn").hidden = true;
-}
-function showDash() {
-  $("login-section").hidden = true; $("dash").hidden = false; $("logout-btn").hidden = false;
-  loadDevices();
-  clearInterval(refreshTimer);
-  refreshTimer = setInterval(() => { loadDevices(true); }, 5000);
-  // reload-after-navigation: resume polling a pending query (WEB-003)
-  const rid = sessionStorage.getItem("edge_active_query");
-  if (rid) pollQuery(rid);
-}
-
-async function loadDevices(quiet = false) {
+/* alarm (banner + sound; UI-local awareness) */
+function beep() {
+  if (!soundOn) return;
   try {
-    const r = await api("/api/v1/devices", { headers: authHeaders() });
-    const { devices } = await r.json();
-    const sel = $("device-select");
-    const prev = sessionStorage.getItem("edge_device") || sel.value;
-    sel.innerHTML = "";
-    for (const d of devices) {
-      const o = document.createElement("option");
-      o.value = d.device_id;
-      o.textContent = `${d.device_id} (${d.connection_state})`;
-      sel.appendChild(o);
-    }
-    if (devices.some((d) => d.device_id === prev)) sel.value = prev;
-    if (sel.value) { sessionStorage.setItem("edge_device", sel.value); renderDevice(devices); loadReports(); }
-    else $("device-status").textContent = "등록된 장치가 없습니다.";
-    fail("");
-  } catch (e) { if (e.message !== "auth" && !quiet) fail("장치 목록을 불러오지 못했습니다."); }
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    const t0 = audioCtx.currentTime + 0.05;
+    [0, 0.35, 0.7].forEach((off) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = "square"; o.frequency.value = 880;
+      g.gain.setValueAtTime(0.08, t0 + off);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + off + 0.3);
+      o.connect(g).connect(audioCtx.destination); o.start(t0 + off); o.stop(t0 + off + 0.32);
+    });
+  } catch (e) { /* audio unavailable */ }
 }
+function raiseAlarm(rep) {
+  $("alarm-text").textContent =
+    `[CRITICAL] ${rep.device_id} · ${rep.payload.event_code}: ${rep.payload.text || ""}`;
+  $("alarm-banner").hidden = false;
+  beep();
+}
+function bumpBadge(row) {
+  unread += 1;
+  $("alarm-btn").hidden = false;
+  $("alarm-btn").textContent = `🔔 ${unread}`;
+}
+$("alarm-dismiss").addEventListener("click", () => { $("alarm-banner").hidden = true; });
+$("alarm-btn").addEventListener("click", () => { unread = 0; $("alarm-btn").hidden = true; });
+$("sound-toggle").addEventListener("click", () => {
+  soundOn = !soundOn;
+  localStorage.setItem("edge_sound", soundOn ? "on" : "off");
+  paintSound();
+});
+function paintSound() { $("sound-toggle").textContent = soundOn ? "🔊" : "🔇"; }
+$("fullscreen-btn").addEventListener("click", () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+});
 
-function renderDevice(devices) {
-  const d = devices.find((x) => x.device_id === $("device-select").value);
-  if (!d) return;
-  const on = d.connection_state === "online";
-  $("device-status").innerHTML = "";
-  const dot = document.createElement("span");
-  dot.className = on ? "online" : "offline";
-  dot.textContent = on ? "● 온라인" : "○ 오프라인";
-  $("device-status").append(dot, ` ${d.device_id} · 마지막 상태 ${d.last_seen_at || "-"} · 앱 ${d.app_version || "-"}`);
+/* devices grid */
+function renderDevices() {
+  const grid = $("device-grid");
+  grid.innerHTML = "";
+  let online = 0;
+  for (const d of devicesCache) {
+    if (d.connection_state === "online") online += 1;
+    const c = document.createElement("div");
+    c.className = `dev-card ${d.connection_state}`;
+    const head = document.createElement("div"); head.className = "dev-head";
+    const dot = document.createElement("span");
+    dot.className = d.connection_state === "online" ? "dot online" : "dot offline";
+    const name = document.createElement("strong"); name.textContent = d.device_id;
+    const st = document.createElement("span"); st.textContent = d.connection_state;
+    head.append(dot, name, st);
+    c.appendChild(head);
+    const meta = document.createElement("div"); meta.className = "muted";
+    meta.textContent = `마지막 수신 ${rel(d.last_seen_at)} · 앱 ${d.app_version || "-"}`;
+    c.appendChild(meta);
+    const chips = document.createElement("div"); chips.className = "chips";
+    const s = d.status;
+    const pair = (label, v) => { const sp = document.createElement("span"); sp.className = "chip"; sp.textContent = `${label} ${v}`; return sp; };
+    if (s) {
+      chips.append(
+        pair("배터리", s.battery_percent == null ? "-" : `${s.battery_percent}%`),
+        pair("카메라", s.camera_state || "-"),
+        pair("VLM", s.vlm_state || "-"),
+        pair("수신", rel(s.received_at)),
+      );
+    } else { chips.append(pair("상태", "미수신")); }
+    c.appendChild(chips);
+    const last = latestByDev.get(d.device_id);
+    const snip = document.createElement("div"); snip.className = "snippet";
+    snip.textContent = last ? `${last.type === "event" ? "⚠" : "•"} ${reportText(last)}` : "최근 보고 없음";
+    c.appendChild(snip);
+    grid.appendChild(c);
+  }
+  $("online-count").textContent = `ONLINE ${online}/${devicesCache.length}`;
+  $("device-status").textContent = devicesCache.length ? "" : "등록된 장치가 없습니다.";
 }
 
 function reportText(r) {
@@ -107,15 +155,92 @@ function reportText(r) {
   return p.text || p.answer || p.event_code || JSON.stringify(p);
 }
 
-const PAGE_SIZE = 50;
-let oldestLoadedId = null; // cursor for "load older" (keyset: id < oldestLoadedId)
-
-function rowTitle(r) {
-  const p = r.payload || {};
-  if (r.type === "event") return `${p.event_code || "-"} / ${p.severity || "-"}`;
-  return p.analysis_kind || r.type;
+async function loadDevices(quiet = false) {
+  try {
+    const r = await api("/api/v1/devices", { headers: authHeaders() });
+    devicesCache = (await r.json()).devices;
+    const sel = $("device-select");
+    const prev = sessionStorage.getItem("edge_device") || sel.value;
+    sel.innerHTML = "";
+    let firstOnline = null;
+    for (const d of devicesCache) {
+      const o = document.createElement("option");
+      o.value = d.device_id;
+      o.textContent = `${d.device_id} (${d.connection_state})`;
+      if (!firstOnline && d.connection_state === "online") firstOnline = d.device_id;
+      sel.appendChild(o);
+    }
+    if (devicesCache.some((d) => d.device_id === prev)) sel.value = prev;
+    else if (firstOnline) sel.value = firstOnline;
+    if (sel.value) sessionStorage.setItem("edge_device", sel.value);
+    renderDevices();
+    fail("");
+  } catch (e) { if (e.message !== "auth" && !quiet) fail("장치 목록을 불러오지 못했습니다."); }
 }
 
+/* timeline: incremental fresh rows on top; older pages appended via before_id */
+function makeRow(rep) {
+  const tr = document.createElement("tr");
+  const tdt = document.createElement("td"); tdt.textContent = rel(rep.received_at);
+  tdt.title = `${rep.received_at || "-"} / 단말 ${rep.device_timestamp || "-"}`;
+  const tdd = document.createElement("td"); tdd.textContent = rep.device_id;
+  const tdk = document.createElement("td"); tdk.textContent = rep.type;
+  const tdc = document.createElement("td"); tdc.textContent = reportText(rep);
+  tr.append(tdt, tdd, tdk, tdc);
+  tr.className = "report-row";
+  tr.style.cursor = "pointer";
+  tr.title = "클릭하면 상세를 볼 수 있습니다";
+  tr.addEventListener("click", () => openDetail(rep));
+  return tr;
+}
+
+async function pollTimeline() {
+  try {
+    const r = await api(`/api/v1/reports?limit=${PAGE_SIZE}`, { headers: authHeaders() });
+    const rows = (await r.json()).reports;
+    const tb = $("report-rows");
+    const fresh = maxSeenId == null ? rows : rows.filter((x) => x.id > maxSeenId);
+    for (const rep of fresh) {
+      tb.insertBefore(makeRow(rep), tb.firstChild);
+      latestByDev.set(rep.device_id, rep);
+      if (rep.type === "event") {
+        bumpBadge(rep);
+        if (rep.payload.severity === "critical") raiseAlarm(rep);
+      }
+    }
+    if (rows.length) {
+      maxSeenId = Math.max(maxSeenId == null ? 0 : maxSeenId, ...rows.map((x) => x.id));
+      oldestLoadedId = Math.min(oldestLoadedId ?? Infinity, ...rows.map((x) => x.id));
+    }
+    $("report-empty").hidden = tb.children.length > 0;
+    renderDevices();
+    fail("");
+  } catch (e) { if (e.message !== "auth") fail("타임라인을 불러오지 못했습니다."); }
+}
+
+async function loadOlder() {
+  if (oldestLoadedId == null) return;
+  try {
+    const r = await api(`/api/v1/reports?limit=${PAGE_SIZE}&before_id=${oldestLoadedId}`, { headers: authHeaders() });
+    const rows = (await r.json()).reports;
+    const tb = $("report-rows");
+    for (const rep of rows) tb.appendChild(makeRow(rep));
+    if (rows.length) {
+      oldestLoadedId = Math.min(...rows.map((x) => x.id));
+      for (const rep of rows) latestByDev.set(rep.device_id, latestByDev.get(rep.device_id) || rep);
+    }
+    $("more-btn").hidden = rows.length < PAGE_SIZE; // full page -> older may exist
+    fail("");
+  } catch (e) { if (e.message !== "auth") fail("이전 기록을 불러오지 못했습니다."); }
+}
+
+function resetTimeline() {
+  $("report-rows").innerHTML = "";
+  maxSeenId = null; oldestLoadedId = null;
+  $("more-btn").hidden = true;
+}
+
+/* detail modal (structured) */
 function renderStructured(p) {
   const wrap = document.createElement("div");
   if (typeof p.text === "string") {
@@ -139,7 +264,8 @@ function renderStructured(p) {
   return wrap;
 }
 
-function openDetail(r) {  const p = r.payload || {};
+function openDetail(r) {
+  const p = r.payload || {};
   $("detail-title").textContent = `${r.type} · ${r.message_id}`;
   const bits = [`수신 ${r.received_at || "-"}`, `단말 ${r.device_timestamp || "-"}`, `장치 ${r.device_id}`];
   if (p.inference_ms != null) bits.push(`추론 ${p.inference_ms}ms`);
@@ -157,47 +283,15 @@ function openDetail(r) {  const p = r.payload || {};
   $("detail-dialog").showModal();
 }
 
-async function loadReportPage(reset, append = false) {
-  const id = $("device-select").value;
-  if (!id) return;
-  try {
-    const cur = append ? `&before_id=${oldestLoadedId}` : "";
-    const r = await api(
-      `/api/v1/reports?device_id=${encodeURIComponent(id)}&limit=${PAGE_SIZE}${cur}`,
-      { headers: authHeaders() });
-    const { reports } = await r.json();
-    const tb = $("report-rows");
-    if (reset) { tb.innerHTML = ""; oldestLoadedId = null; }
-    for (const rep of reports) {
-      const tr = document.createElement("tr");
-      tr.className = "report-row";
-      const tdt = document.createElement("td"); tdt.textContent = rep.received_at || rep.device_timestamp || "-";
-      const tdk = document.createElement("td"); tdk.textContent = rep.type;
-      const tdc = document.createElement("td"); tdc.textContent = reportText(rep);
-      tr.style.cursor = "pointer";
-      tr.title = "클릭하면 상세를 볼 수 있습니다";
-      tr.addEventListener("click", () => openDetail(rep));
-      tr.append(tdt, tdk, tdc);
-      tb.appendChild(tr);
-    }
-    const ids = [reports.map((x) => x.id), oldestLoadedId].flat();
-    oldestLoadedId = ids.length ? Math.min(...ids) : null;
-    $("report-empty").hidden = tb.children.length > 0;
-    $("more-btn").hidden = reports.length < PAGE_SIZE; // full page -> older may exist
-    fail("");
-  } catch (e) { if (e.message !== "auth") fail("이력을 불러오지 못했습니다."); }
-}
-
-function loadReports() { loadReportPage(true); }
-
+/* query flow (unchanged contract; markdown answer) */
 function stopPolling() { clearInterval(pollTimer); pollTimer = null; activeRequest = null; $("ask-btn").disabled = false; }
 
 async function pollQuery(rid) {
   stopPolling();
   activeRequest = rid;
   sessionStorage.setItem("edge_active_query", rid);
-  $("ask-btn").disabled = true; // no duplicate submit (M2 gate)
-  $("query-answer").textContent = "";
+  $("ask-btn").disabled = true;
+  $("query-answer").innerHTML = "";
   const step = async () => {
     try {
       const r = await api(`/api/v1/queries/${encodeURIComponent(rid)}`, { headers: authHeaders() });
@@ -212,7 +306,7 @@ async function pollQuery(rid) {
           $("query-status").textContent = "실패";
           fail(toKo(q.error_code, `질의 실패 (${q.status})`));
         }
-        loadReports();
+        pollTimeline(); loadDevices(true);
       } else {
         $("query-status").textContent = `분석 중 (${q.status})…`;
       }
@@ -221,6 +315,27 @@ async function pollQuery(rid) {
   $("query-status").textContent = "분석 중…";
   pollTimer = setInterval(step, 1000);
   await step();
+}
+
+/* auth + boot */
+function showLogin() {
+  clearInterval(pollTimer); clearInterval(dashTimer);
+  sessionStorage.removeItem("edge_admin_token");
+  $("dash").hidden = true; $("login-section").hidden = false; $("logout-btn").hidden = true;
+}
+function showDash() {
+  $("login-section").hidden = true; $("dash").hidden = false; $("logout-btn").hidden = false;
+  paintSound();
+  resetTimeline();
+  loadDevices(true).then(pollTimeline);
+  clearInterval(dashTimer);
+  dashTimer = setInterval(() => {
+    if (document.hidden) return; // relief when tab in background
+    pollTimeline().then(loadDevices);
+    $("poll-info").textContent = `갱신 ${rel(new Date().toISOString())}`;
+  }, 5000);
+  const rid = sessionStorage.getItem("edge_active_query");
+  if (rid) pollQuery(rid);
 }
 
 $("login-form").addEventListener("submit", async (e) => {
@@ -232,18 +347,32 @@ $("login-form").addEventListener("submit", async (e) => {
   });
   if (!r.ok) { $("login-error").textContent = "로그인에 실패했습니다."; return; }
   sessionStorage.setItem("edge_admin_token", (await r.json()).token);
+  beep(); // user gesture: unlock WebAudio alarm sound
   showDash();
 });
 $("logout-btn").addEventListener("click", () => showLogin());
 $("device-select").addEventListener("change", () => {
-  $("report-empty").textContent = "표시할 보고가 없습니다.";
   sessionStorage.setItem("edge_device", $("device-select").value);
   loadDevices(true);
 });
-$("refresh-btn").addEventListener("click", () => { loadDevices(true); });
-$("more-btn").addEventListener("click", () => { if (oldestLoadedId) loadReportPage(false, true); });
+$("refresh-btn").addEventListener("click", () => { pollTimeline().then(loadDevices); });
+$("more-btn").addEventListener("click", () => loadOlder());
+$("query-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (activeRequest) return; // duplicate guard
+  const id = $("device-select").value;
+  const prompt = $("prompt").value.trim();
+  if (!id || !prompt) { fail("장치와 질문을 입력하세요."); return; }
+  fail("");
+  const r = await api(`/api/v1/devices/${encodeURIComponent(id)}/queries`, {
+    method: "POST", headers: authHeaders(), body: JSON.stringify({ prompt, timeout_sec: 60 }),
+  });
+  if (r.status === 202) { pollQuery((await r.json()).request_id); return; }
+  const body = await r.json().catch(() => ({}));
+  fail(toKo(body.error_code, `질의 접수 실패 (${r.status})`));
+});
 
-// E-02 wipe: typed confirmation ('삭제'), then DELETE + counts feedback
+/* E-02 wipe: typed confirmation ('삭제'), then DELETE + counts feedback */
 $("delete-btn").addEventListener("click", () => {
   $("delete-confirm-input").value = "";
   $("delete-confirm-btn").disabled = true;
@@ -260,7 +389,10 @@ $("delete-confirm-btn").addEventListener("click", async () => {
     if (!r.ok) { $("delete-dialog").close(); fail(toKo("INTERNAL_ERROR", "삭제에 실패했습니다.")); return; }
     const n = await r.json();
     $("delete-dialog").close();
-    loadReports();
+    resetTimeline();
+    pollTimeline();
+    latestByDev.clear();
+    loadDevices(true);
     $("report-empty").textContent =
       `${n.deleted_messages}건 보고/이벤트와 ${n.deleted_queries}건 질의 이력이 삭제되었습니다.`;
     $("report-empty").hidden = false;
@@ -270,19 +402,8 @@ $("delete-confirm-btn").addEventListener("click", async () => {
     fail("삭제에 실패했습니다.");
   }
 });
-$("query-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (activeRequest) return; // duplicate guard
-  const id = $("device-select").value;
-  const prompt = $("prompt").value.trim();
-  if (!id || !prompt) { fail("장치와 질문을 입력하세요."); return; }
-  fail("");
-  const r = await api(`/api/v1/devices/${encodeURIComponent(id)}/queries`, {
-    method: "POST", headers: authHeaders(), body: JSON.stringify({ prompt, timeout_sec: 60 }),
-  });
-  if (r.status === 202) { pollQuery((await r.json()).request_id); return; }
-  const body = await r.json().catch(() => ({}));
-  fail(toKo(body.error_code, `질의 접수 실패 (${r.status})`));
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && token() && !$("dash").hidden) { pollTimeline(); loadDevices(true); }
 });
 
 if (token()) showDash();
