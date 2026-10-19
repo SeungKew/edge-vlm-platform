@@ -1,6 +1,6 @@
 # AGENTS.md — edge-vlm
 
-> M2 done (2026-10-14): + `web/` admin UI served same-process (`/`), 30 tests. M2 ext (2026-10-19): keyset paging + history wipe (E-01/E-02) + **v0.2 control-room dashboard** — device cards w/ live status, merged timeline, critical alarm banner+WebAudio, 5s REST polling (E-03 status snapshot table + additive `status` field on devices). v0.2.1 (2026-10-19): absolute timeline clock (MM-DD HH:mm:ss) + persistent warning/critical alert panel (localStorage; dismissed by admin only; restored without beep). 46 tests. Older UI replaced; return to v0.1 via git tag if needed. Start at M3; do not build real VLM / infra until gated.
+> M2 done (2026-10-14): + `web/` admin UI served same-process (`/`), 30 tests. M2 ext (2026-10-19): keyset paging + history wipe (E-01/E-02) + **v0.2 control-room dashboard** — device cards w/ live status, merged timeline, critical alarm banner+WebAudio, 5s REST polling (E-03 status snapshot table + additive `status` field on devices). v0.2.1 (2026-10-19): absolute timeline clock (MM-DD HH:mm:ss) + persistent warning/critical alert panel (localStorage; dismissed by admin only; restored without beep). v0.2.2 (2026-10-19): side-by-side query/answer with fixed-height inner-scroll answer box (successful completion shows answer only, no status text). 47 tests. Older UI replaced; return to v0.1 via git tag if needed. Start at M3; do not build real VLM / infra until gated.
 
 ## Source of truth (in order)
 

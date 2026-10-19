@@ -38,19 +38,25 @@
       <div id="alert-list" class="alert-list"></div>
       <p id="alert-empty" class="muted">활성 알람 없음 (warning/critical 이벤트가 여기 고정 표시됩니다)</p>
     </div>
-    <div class="card side">
+    <div class="card side" id="query-card">
       <h2>실시간 질의</h2>
-      <div class="qsel">
-        <label>장치
-          <select id="device-select"></select>
-        </label>
+      <div class="query-row">
+        <div class="qpane" id="query-input-pane">
+          <div class="qsel">
+            <label>장치
+              <select id="device-select"></select>
+            </label>
+          </div>
+          <form id="query-form">
+            <input id="prompt" maxlength="2000" placeholder="예: 현재 화면에 사람이 몇 명 있습니까?">
+            <button id="ask-btn" type="submit">질문하기</button>
+          </form>
+          <p id="query-status" aria-live="polite"></p>
+        </div>
+        <div class="answer-wrap">
+          <div id="query-answer" class="md-body" title="아래로 스크롤하여 전체 답변을 볼 수 있습니다"></div>
+        </div>
       </div>
-      <form id="query-form">
-        <input id="prompt" maxlength="2000" placeholder="예: 현재 화면에 사람이 몇 명 있습니까?">
-        <button id="ask-btn" type="submit">질문하기</button>
-      </form>
-      <p id="query-status" aria-live="polite"></p>
-      <div id="query-answer" class="md-body"></div>
     </div>
   </section>
   <section class="card timeline-card">

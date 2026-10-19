@@ -352,8 +352,9 @@ async function pollQuery(rid) {
         stopPolling();
         sessionStorage.removeItem("edge_active_query");
         if (q.status === "completed") {
-          $("query-status").textContent = "완료";
+          $("query-status").textContent = ""; // success shows in the answer box; no extra text
           renderMD("query-answer", q.answer || "");
+          $("query-answer").scrollTop = 0; // read from the top; long answers scroll inside
         } else {
           $("query-status").textContent = "실패";
           fail(toKo(q.error_code, `질의 실패 (${q.status})`));
