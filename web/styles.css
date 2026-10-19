@@ -41,6 +41,20 @@ input, select, button { font-size: 0.95rem; padding: 0.4rem; margin: 0.2rem 0; }
 .danger:disabled { background: #ddd; color: #999; cursor: not-allowed; }
 .note { font-size: 0.78rem; color: #555; }
 @media (max-width: 600px) { #prompt { width: 100%; } }
+/* alarm panel (undismissed warning/critical) */
+#alert-panel .panel-head { display: flex; justify-content: space-between; align-items: center; }
+#alert-panel h2 { margin: 0; }
+#alert-panel h2 .chip { tab-size: 6; font-size: 0.75rem; }
+#alert-clear { font-size: 0.8rem; }
+.alert-list { max-height: 260px; overflow: auto; margin-top: 0.4rem; }
+.alert-row { position: relative; border-left: 5px solid; border-radius: 4px; background: #fff8e1;
+  padding: 0.35rem 2rem 0.35rem 0.55rem; margin-bottom: 0.35rem; font-size: 0.83rem; }
+.alert-row.critical { border-color: #b00020; background: #fde7ea; }
+.alert-row.warning { border-color: #e6a700; background: #fff8e1; }
+.alert-row .alert-head { display: flex; justify-content: space-between; gap: 0.5rem; }
+.alert-row .xbtn { position: absolute; right: 0.35rem; top: 0.3rem; border: none; background: transparent;
+  color: #555; cursor: pointer; padding: 0.1rem 0.35rem; }
+.alert-row .xbtn:hover { color: #b00020; }
 /* alarm banner */
 #alarm-banner { position: sticky; top: 0; z-index: 6; display: flex; gap: 0.8rem; align-items: center;
   background: #b00020; color: #fff; padding: 0.55rem 1rem; font-weight: 600; }

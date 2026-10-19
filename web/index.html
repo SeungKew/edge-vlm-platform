@@ -30,6 +30,14 @@
       <h2>장치 현황</h2>
       <div id="device-grid"></div>
     </div>
+    <div class="card side" id="alert-panel">
+      <div class="panel-head">
+        <h2>알람 현황 <span id="alarm-btn" class="chip" hidden></span></h2>
+        <button id="alert-clear" type="button">모두 해제</button>
+      </div>
+      <div id="alert-list" class="alert-list"></div>
+      <p id="alert-empty" class="muted">활성 알람 없음 (warning/critical 이벤트가 여기 고정 표시됩니다)</p>
+    </div>
     <div class="card side">
       <h2>실시간 질의</h2>
       <div class="qsel">

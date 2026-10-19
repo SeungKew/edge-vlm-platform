@@ -17,7 +17,7 @@ const ERR_KO = {
 // state
 let pollTimer = null, activeRequest = null, dashTimer = null;
 let maxSeenId = null, oldestLoadedId = null; // timeline cursors (top-incremental / bottom-older)
-let unread = 0, devicesCache = [], latestByDev = new Map();
+let devicesCache = [], latestByDev = new Map();
 let soundOn = localStorage.getItem("edge_sound") !== "off";
 let audioCtx = null;
 
@@ -63,20 +63,28 @@ function rel(ts) {
   return `${Math.floor(s / 86400)}일 전`;
 }
 
+function fmtDT(ts) {
+  if (!ts) return "-";
+  const d = new Date(ts);
+  if (isNaN(d)) return "-";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
   if (r.status === 401 || r.status === 403) { showLogin(); throw new Error("auth"); }
   return r;
 }
 
-/* alarm (banner + sound; UI-local awareness) */
-function beep() {
+/* alarm (panel: warning/critical stay until dismissed; banner+sound on arrival) */
+function beep(n = 3) {
   if (!soundOn) return;
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
     const t0 = audioCtx.currentTime + 0.05;
-    [0, 0.35, 0.7].forEach((off) => {
+    Array.from({ length: n }, (_, i) => i * 0.35).forEach((off) => {
       const o = audioCtx.createOscillator(), g = audioCtx.createGain();
       o.type = "square"; o.frequency.value = 880;
       g.gain.setValueAtTime(0.08, t0 + off);
@@ -89,15 +97,58 @@ function raiseAlarm(rep) {
   $("alarm-text").textContent =
     `[CRITICAL] ${rep.device_id} · ${rep.payload.event_code}: ${rep.payload.text || ""}`;
   $("alarm-banner").hidden = false;
-  beep();
+  beep(3);
 }
-function bumpBadge(row) {
-  unread += 1;
-  $("alarm-btn").hidden = false;
-  $("alarm-btn").textContent = `🔔 ${unread}`;
+function alarmKey(rep) { return `${rep.device_id}/${rep.message_id}`; }
+function loadAlerts() { try { return JSON.parse(localStorage.getItem("edge_alerts")) || []; } catch (e) { return []; } }
+function saveAlerts() {
+  try { localStorage.setItem("edge_alerts", JSON.stringify(activeAlerts.slice(0, 50))); } catch (e) { /* storage full */ }
 }
+let activeAlerts = loadAlerts();
+function addAlert(rep, isNew) {
+  const key = alarmKey(rep);
+  if (activeAlerts.some((a) => a._key === key)) return;
+  activeAlerts.unshift({ _key: key, device_id: rep.device_id, message_id: rep.message_id,
+    event_code: rep.payload.event_code || "-", severity: rep.payload.severity || "warning",
+    text: rep.payload.text || "", received_at: rep.received_at });
+  activeAlerts.sort((a, b) => Date.parse(b.received_at || 0) - Date.parse(a.received_at || 0));
+  saveAlerts();
+  renderAlertPanel();
+  if (isNew) beep(rep.payload.severity === "critical" ? 3 : 1);
+}
+function dismissAlert(key) {
+  activeAlerts = activeAlerts.filter((a) => a._key !== key);
+  saveAlerts(); renderAlertPanel();
+}
+function clearAlerts() { activeAlerts = []; saveAlerts(); renderAlertPanel(); }
+function renderAlertPanel() {
+  const ls = $("alert-list");
+  ls.innerHTML = "";
+  for (const a of activeAlerts) {
+    const row = document.createElement("div");
+    row.className = `alert-row ${a.severity}`;
+    const head = document.createElement("div"); head.className = "alert-head";
+    const lab = document.createElement("strong");
+    lab.textContent = `[${a.severity.toUpperCase()}] ${a.device_id} · ${a.event_code}`;
+    const tm = document.createElement("span"); tm.className = "muted"; tm.textContent = a.received_at ? fmtDT(a.received_at) : "-";
+    head.append(lab, tm);
+    const body = document.createElement("div"); body.className = "snippet"; body.textContent = a.text;
+    const x = document.createElement("button"); x.className = "xbtn"; x.type = "button"; x.textContent = "✕";
+    x.title = "이 알람 해제";
+    x.addEventListener("click", () => dismissAlert(a._key));
+    row.append(head, body, x);
+    ls.appendChild(row);
+  }
+  $("alert-empty").hidden = activeAlerts.length > 0;
+  const n = activeAlerts.length;
+  $("alarm-btn").hidden = n === 0;
+  $("alarm-btn").textContent = `🔔 ${n}`;
+}
+$("alarm-btn").addEventListener("click", () => {
+  $("alert-panel").scrollIntoView({ behavior: "smooth" });
+});
+$("alert-clear").addEventListener("click", clearAlerts);
 $("alarm-dismiss").addEventListener("click", () => { $("alarm-banner").hidden = true; });
-$("alarm-btn").addEventListener("click", () => { unread = 0; $("alarm-btn").hidden = true; });
 $("sound-toggle").addEventListener("click", () => {
   soundOn = !soundOn;
   localStorage.setItem("edge_sound", soundOn ? "on" : "off");
@@ -181,7 +232,7 @@ async function loadDevices(quiet = false) {
 /* timeline: incremental fresh rows on top; older pages appended via before_id */
 function makeRow(rep) {
   const tr = document.createElement("tr");
-  const tdt = document.createElement("td"); tdt.textContent = rel(rep.received_at);
+  const tdt = document.createElement("td"); tdt.textContent = fmtDT(rep.received_at);
   tdt.title = `${rep.received_at || "-"} / 단말 ${rep.device_timestamp || "-"}`;
   const tdd = document.createElement("td"); tdd.textContent = rep.device_id;
   const tdk = document.createElement("td"); tdk.textContent = rep.type;
@@ -199,14 +250,15 @@ async function pollTimeline() {
     const r = await api(`/api/v1/reports?limit=${PAGE_SIZE}`, { headers: authHeaders() });
     const rows = (await r.json()).reports;
     const tb = $("report-rows");
-    const fresh = maxSeenId == null ? rows : rows.filter((x) => x.id > maxSeenId);
+    const firstLoad = maxSeenId == null; // hydration: restored alerts must not beep
+    const fresh = firstLoad ? rows : rows.filter((x) => x.id > maxSeenId);
     for (const rep of fresh) {
       tb.insertBefore(makeRow(rep), tb.firstChild);
       latestByDev.set(rep.device_id, rep);
-      if (rep.type === "event") {
-        bumpBadge(rep);
-        if (rep.payload.severity === "critical") raiseAlarm(rep);
+      if (rep.type === "event" && (rep.payload.severity === "warning" || rep.payload.severity === "critical")) {
+        addAlert(rep, !firstLoad); // enter panel (persist until dismissed); beep only live arrival
       }
+      if (rep.type === "event" && rep.payload.severity === "critical") raiseAlarm(rep);
     }
     if (rows.length) {
       maxSeenId = Math.max(maxSeenId == null ? 0 : maxSeenId, ...rows.map((x) => x.id));
@@ -327,12 +379,13 @@ function showDash() {
   $("login-section").hidden = true; $("dash").hidden = false; $("logout-btn").hidden = false;
   paintSound();
   resetTimeline();
+  renderAlertPanel(); // restore undismissed warning/critical alerts from localStorage
   loadDevices(true).then(pollTimeline);
   clearInterval(dashTimer);
   dashTimer = setInterval(() => {
     if (document.hidden) return; // relief when tab in background
     pollTimeline().then(loadDevices);
-    $("poll-info").textContent = `갱신 ${rel(new Date().toISOString())}`;
+    $("poll-info").textContent = `갱신 ${fmtDT(new Date().toISOString())}`;
   }, 5000);
   const rid = sessionStorage.getItem("edge_active_query");
   if (rid) pollQuery(rid);

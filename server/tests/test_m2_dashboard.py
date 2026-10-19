@@ -96,3 +96,16 @@ def test_ui_dashboard_js_contract():
     assert "AudioContext" in js and "soundOn" in js  # alarm sound
     assert 'e.target.value !== "삭제"' in js  # wipe confirmation kept
     assert "raiseAlarm" in js and 'severity === "critical"' in js  # critical banner trigger
+    # v0.2.1: absolute time + persistent alert panel
+    assert "function fmtDT" in js  # MM-DD HH:mm:ss absolute clock
+    assert 'localStorage.getItem("edge_alerts")' in js  # alert persistence store
+    assert 'rep.payload.severity === "warning"' in js  # warnings enter the panel
+    assert "isNew" in js and "firstLoad" in js  # restored alerts must not beep
+    assert "function dismissAlert" in js and '"alert-clear"' in js  # per-row + clear all
+
+
+def test_ui_dashboard_alert_elements(setup):
+    c = setup["client"]
+    html = c.get("/").text
+    for el in ("alert-panel", "alert-list", "alert-empty", "alert-clear"):
+        assert f'id="{el}"' in html, el
