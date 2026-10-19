@@ -41,6 +41,10 @@ EDGE_VLM_DB_PATH=./data/edge_vlm.db EDGE_VLM_ADMIN_USERNAME=admin EDGE_VLM_ADMIN
 브라우저 UI: 서버 기동 후 `http://127.0.0.1:8000/` 접속 → 로그인 → 장치 선택/질의/이력 조회.
 (UI는 M1 REST 그대로 사용, 세션 대신 sessionStorage Bearer 토큰. 배터리/카메라/VLM 상태는 M1 미수집으로 `-` 표시.)
 
+M2 확장(2026-10-19, `docs/decisions.md` E-01/E-02):
+- 이력 페이징: `GET /api/v1/reports` 선택 파라미터 `before_id`(키셋 커서). UI "이전 기록 더 보기"로 이어보기, 행 클릭 상세 모달.
+- 이력 전체 삭제: `DELETE /api/v1/messages`(관리자 인증) — 보고/이벤트·질의 이력 삭제, 장치/토큰 보존. UI에서 "삭제" 타이핑 확인 후 실행. 되돌리기 불가.
+
 ## 테스트
 
 ```bash
@@ -50,6 +54,6 @@ node --check web/app.js
 
 ## 결과 (2026-10-14, Python 3.12, 로컬)
 
-- `30 passed`: M1 24 + M2 6 (UI 서빙·에셋·무인증 차단·UI 질의 플로우·오프라인 매핑·JS 계약 핀).
-- 실 네트워크 e2e(uvicorn + 시뮬레이터 CLI + UI와 동일 REST 순서): online 표시, 질의 `completed`, 보고 조회 확인.
+- `39 passed` (2026-10-19 갱신, M2 확장 8건 + Markdown 가독성 핀 포함): M1 24 + M2 7 + 히스토리 확장 8 (커서 페이징·삭제·권한·재시작 유지·UI 요소 핀).
+- 실 네트워크 e2e(uvicorn + 시뮬레이터 CLI + UI와 동일 REST 순서): online 표시, 질의 `completed`, 보고 조회, 커서 페이지네이션, 전체 삭제 후 장치/토큰 보존 확인.
 - 미실행: 실제 브라우저 클릭 조작 (헤드리스 환경, curl·TestClient로 동일 순서 검증으로 대체).

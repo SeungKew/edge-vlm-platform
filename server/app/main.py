@@ -99,7 +99,7 @@ async def list_devices():
 
 
 @app.get("/api/v1/reports", dependencies=[Depends(auth.require_admin)])
-async def list_reports(device_id: str | None = None, limit: int = 50):
+async def list_reports(device_id: str | None = None, limit: int = 50, before_id: str | None = None):
     if limit < 1 or limit > 200:
         return JSONResponse(
             status_code=422,
@@ -110,7 +110,25 @@ async def list_reports(device_id: str | None = None, limit: int = 50):
             status_code=422,
             content={"error_code": "INVALID_PAYLOAD", "message": "Bad device_id"},
         )
-    return {"reports": get_db().list_reports(device_id, limit)}
+    before: int | None = None  # E-01 keyset cursor
+    if before_id is not None:
+        try:
+            before = int(before_id)
+        except ValueError:
+            before = -1
+        if before <= 0:
+            return JSONResponse(
+                status_code=422,
+                content={"error_code": "INVALID_PAYLOAD", "message": "before_id must be a positive integer"},
+            )
+    return {"reports": get_db().list_reports(device_id, limit, before_id=before)}
+
+
+@app.delete("/api/v1/messages", dependencies=[Depends(auth.require_admin)])
+async def wipe_messages():
+    m, q = get_db().wipe_history()  # E-02; devices/tokens preserved
+    log.info("history wiped messages=%d queries=%d", m, q)
+    return {"deleted_messages": m, "deleted_queries": q}
 
 
 @app.post("/api/v1/devices/{device_id}/queries", status_code=202, dependencies=[Depends(auth.require_admin)])

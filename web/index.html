@@ -44,18 +44,39 @@
 
     <div class="card">
       <h2>최근 보고 및 이벤트</h2>
-      <button id="refresh-btn" type="button">새로고침</button>
+      <div class="toolbar">
+        <button id="refresh-btn" type="button">새로고침</button>
+        <button id="delete-btn" class="danger" type="button">모든 기록 삭제</button>
+      </div>
       <table>
         <thead><tr><th>시간</th><th>종류</th><th>내용</th></tr></thead>
         <tbody id="report-rows"></tbody>
       </table>
       <p id="report-empty" hidden>표시할 보고가 없습니다.</p>
+      <button id="more-btn" type="button" hidden>이전 기록 더 보기</button>
     </div>
 
     <p class="note">VLM 추정은 현장 안전 확정 판정이 아니며 관리자 확인이 필요합니다.</p>
     <p id="global-error" class="error" role="alert"></p>
   </section>
 </main>
+<dialog id="detail-dialog">
+  <div class="dialog-head">
+    <strong id="detail-title"></strong>
+    <button type="button" value="close" onclick="this.closest('dialog').close()">닫기</button>
+  </div>
+  <p id="detail-meta"></p>
+  <div id="detail-body"></div>
+</dialog>
+<dialog id="delete-dialog">
+  <p>모든 보고·이벤트·질의 이력을 삭제합니다. 되돌릴 수 없습니다.</p>
+  <p>확인하려면 “삭제”라고 입력하세요.</p>
+  <input id="delete-confirm-input" autocomplete="off" placeholder="삭제">
+  <div class="dialog-head">
+    <button id="delete-cancel-btn" type="button">취소</button>
+    <button id="delete-confirm-btn" class="danger" type="button" disabled>모두 삭제</button>
+  </div>
+</dialog>
 <script src="/static/app.js"></script>
 </body>
 </html>

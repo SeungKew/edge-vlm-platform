@@ -23,10 +23,22 @@ def test_M2_index_served(setup):
 
 def test_M2_static_assets(setup):
     c = setup["client"]
-    js = c.get("/static/app.js")
-    assert js.status_code == 200 and "pollQuery" in js.text
-    css = c.get("/static/styles.css")
-    assert css.status_code == 200
+    js = c.get("/static/app.js").text
+    assert "pollQuery" in js
+    # Markdown-lite renderer pins (readability of VLM Markdown answers)
+    assert "function mdLite" in js and "escHTML" in js
+    assert "function escHTML(s)" in js  # escape first -> XSS-safe
+    css = c.get("/static/styles.css").text
+    assert ".mlist" in css and "-webkit-line-clamp" in css
+
+
+def test_M2_detail_modal_structure(setup):
+    c = setup["client"]
+    html = c.get("/").text
+    assert 'id="detail-body"' in html          # rendered text goes here
+    js = c.get("/static/app.js").text
+    assert 'createElement("details")' in js    # raw JSON collapsed in <details>
+    assert 'pre.id = "detail-payload"' in js   # raw JSON inside <details>
 
 
 def test_M2_login_page_leaks_no_data(setup):

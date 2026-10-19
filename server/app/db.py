@@ -161,7 +161,11 @@ class Database:
         return int(row["c"])
 
     def list_reports(
-        self, device_id: str | None, limit: int, types: tuple[str, ...] = ("report", "event")
+        self,
+        device_id: str | None,
+        limit: int,
+        types: tuple[str, ...] = ("report", "event"),
+        before_id: int | None = None,
     ) -> list[dict]:
         q = "SELECT * FROM messages"
         args: list = []
@@ -170,6 +174,9 @@ class Database:
         if device_id:
             clauses.append("device_id=?")
             args.append(device_id)
+        if before_id is not None:
+            clauses.append("id<?")
+            args.append(before_id)
         q += " WHERE " + " AND ".join(clauses) + " ORDER BY id DESC LIMIT ?"
         args.append(limit)
         with _lock:
@@ -233,6 +240,13 @@ class Database:
                 (now, now),
             )
         return cur.rowcount
+
+    def wipe_history(self) -> tuple[int, int]:
+        """E-02: delete messages(history) + queries; devices/tokens preserved."""
+        with _lock, self.conn:
+            m = self.conn.execute("DELETE FROM messages").rowcount
+            q = self.conn.execute("DELETE FROM queries").rowcount
+        return int(m), int(q)
 
     def fail_device_queries(self, device_id: str) -> int:
         now = utcnow_iso()

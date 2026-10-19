@@ -1,6 +1,6 @@
 # AGENTS.md — edge-vlm
 
-> M2 done (2026-10-14): + `web/` admin UI served same-process (`/`), 30 tests. Start at M3; do not build real VLM / infra until gated.
+> M2 done (2026-10-14): + `web/` admin UI served same-process (`/`), 30 tests. M2 extension (2026-10-19): report keyset paging (`before_id`) + admin history wipe `DELETE /api/v1/messages` — see `docs/decisions.md` E-01/E-02, 39 tests (incl. Markdown answer readability renderer). Start at M3; do not build real VLM / infra until gated.
 
 ## Source of truth (in order)
 
