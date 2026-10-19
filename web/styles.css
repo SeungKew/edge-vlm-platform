@@ -34,10 +34,16 @@ th, td { border-bottom: 1px solid #ddd; padding: 0.4rem; text-align: left; font-
   border: 1px solid #ddd; border-radius: 6px; padding: 0.55rem; background: #fafafa; }
 #query-answer::-webkit-scrollbar { width: 8px; }
 #query-answer::-webkit-scrollbar-thumb { background: #bbb; border-radius: 4px; }
-.query-row { display: grid; grid-template-columns: minmax(280px, 2fr) 5fr; gap: 0.7rem; align-items: start; }
+.query-row { display: grid; grid-template-columns: minmax(280px, 2fr) 5fr; grid-template-rows: auto 1fr;
+  gap: 0.4rem 0.7rem; align-items: start; }
+.answer-wrap { grid-column: 2; grid-row: 1 / span 2; } /* answer rises beside the h2, no dead gap above */
+.qpane h2 { margin: 0 0 0.4rem; font-size: 1rem; }
 .query-wide { min-width: 0; }
 .qpane p { margin: 0.3rem 0; }
-@media (max-width: 900px) { .layout, .query-row { grid-template-columns: 1fr; } }
+@media (max-width: 900px) {
+  .layout, .query-row { grid-template-columns: 1fr; }
+  .answer-wrap { grid-column: 1; grid-row: auto; } /* stack back on narrow screens */
+}
 .md-body { line-height: 1.65; }
 .mlist { margin: 0.3rem 0; padding-left: 1.4rem; }
 #query-answer p, .md-body p { margin: 0.35rem 0; }

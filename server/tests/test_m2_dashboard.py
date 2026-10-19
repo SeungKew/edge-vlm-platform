@@ -113,6 +113,7 @@ def test_M2_query_layout_pins(setup):
     assert f'class="query-row"' in html and 'id="query-input-pane"' in html
     assert 'id="query-answer"' in html
     assert ".query-row" in css and "grid-template-columns" in css  # side-by-side grid
+    assert "grid-row: 1 / span 2" in css  # answer box raised to h2 level (no dead gap above)
     assert "height: 180px" in css and "overflow-y: auto" in css  # fixed box, inner scroll
     assert ".query-wide" in css or 'class="query-wide"' in html  # full-width row (timeline width)
     assert "scrollTop = 0" in js  # new answer starts at top
