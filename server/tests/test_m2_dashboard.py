@@ -113,7 +113,8 @@ def test_M2_query_layout_pins(setup):
     assert f'class="query-row"' in html and 'id="query-input-pane"' in html
     assert 'id="query-answer"' in html
     assert ".query-row" in css and "grid-template-columns" in css  # side-by-side grid
-    assert "height: 240px" in css and "overflow-y: auto" in css  # fixed box, inner scroll
+    assert "height: 180px" in css and "overflow-y: auto" in css  # fixed box, inner scroll
+    assert ".query-wide" in css or 'class="query-wide"' in html  # full-width row (timeline width)
     assert "scrollTop = 0" in js  # new answer starts at top
     # '완료' wording removed; failure statuses keep their own messages
     completed_line = [l for l in js.splitlines() if 'q.status === "completed"' in l]
