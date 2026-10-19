@@ -77,7 +77,7 @@ def test_ui_dashboard_elements(setup):
     c = setup["client"]
     html = c.get("/").text
     for el in ("device-grid", "online-count", "alarm-btn", "alarm-banner", "alarm-text",
-               "alarm-dismiss", "sound-toggle", "fullscreen-btn", "poll-info",
+               "alarm-dismiss", "sound-toggle", "fullscreen-btn", "poll-info", "live-clock",
                "device-status", "query-form", "prompt", "ask-btn", "query-status",
                "query-answer", "report-rows", "report-empty", "more-btn", "delete-btn",
                "delete-dialog", "detail-dialog", "detail-body", "delete-confirm-input",
@@ -102,6 +102,7 @@ def test_ui_dashboard_js_contract():
     assert 'rep.payload.severity === "warning"' in js  # warnings enter the panel
     assert "isNew" in js and "firstLoad" in js  # restored alerts must not beep
     assert "function dismissAlert" in js and '"alert-clear"' in js  # per-row + clear all
+    assert "function updateClock" in js and ".slice(0, -3)" in js  # topbar clock (minute precision)
 
 
 def test_M2_query_layout_pins(setup):

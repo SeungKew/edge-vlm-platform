@@ -52,6 +52,9 @@ function mdLite(text) {
 }
 function renderMD(id, text) { $(id).innerHTML = mdLite(text); }
 
+function updateClock() { // topbar clock, minute precision (MM-DD HH:mm)
+  $("live-clock").textContent = fmtDT(new Date().toISOString()).slice(0, -3);
+}
 function rel(ts) {
   if (!ts) return "-";
   const t = Date.parse(ts);
@@ -380,11 +383,13 @@ function showDash() {
   $("login-section").hidden = true; $("dash").hidden = false; $("logout-btn").hidden = false;
   paintSound();
   resetTimeline();
+  updateClock(); // topbar clock repaint on entry/restoration
   renderAlertPanel(); // restore undismissed warning/critical alerts from localStorage
   loadDevices(true).then(pollTimeline);
   clearInterval(dashTimer);
   dashTimer = setInterval(() => {
     if (document.hidden) return; // relief when tab in background
+    updateClock();
     pollTimeline().then(loadDevices);
     $("poll-info").textContent = `갱신 ${fmtDT(new Date().toISOString())}`;
   }, 5000);
@@ -457,7 +462,7 @@ $("delete-confirm-btn").addEventListener("click", async () => {
   }
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && token() && !$("dash").hidden) { pollTimeline(); loadDevices(true); }
+  if (!document.hidden && token() && !$("dash").hidden) { updateClock(); pollTimeline(); loadDevices(true); }
 });
 
 if (token()) showDash();
