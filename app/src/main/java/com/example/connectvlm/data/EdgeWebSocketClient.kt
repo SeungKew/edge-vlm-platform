@@ -56,8 +56,8 @@ class EdgeWebSocketClient(
     private var webSocket: WebSocket? = null
 
     var deviceId: String = "phone001"
-    var serverWssUrl: String = "wss://venous-emely-devotionally.ngrok-free.dev"
-    var deviceToken: String = "secret-token"
+    var serverWssUrl: String = "wss://www.skjlab.xyz"
+    var deviceToken: String = "QiBEES_IkNJWq9_cOmowJLB8fzTrPaU6R5t4Av6Y7bw"
     var vlmModelName: String = "Qwen2-VL-2B"
 
     var connectionState: ConnectionState = ConnectionState.DISCONNECTED

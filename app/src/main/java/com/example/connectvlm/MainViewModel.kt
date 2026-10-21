@@ -22,6 +22,7 @@ import com.example.connectvlm.data.ConnectionState
 import com.example.connectvlm.data.EdgeWebSocketClient
 import com.example.connectvlm.data.LlmApiClient
 import com.example.connectvlm.data.PendingQueue
+import com.example.connectvlm.data.SmsHelper
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -37,6 +38,7 @@ import java.util.UUID
 data class EventRule(
     val id: String = UUID.randomUUID().toString(),
     val eventCode: String,
+    val description: String = "",
     val severity: String,
     val conditionPrompt: String,
     val isEnabled: Boolean = true
@@ -78,10 +80,10 @@ class MainViewModel : ViewModel() {
     var deviceId by mutableStateOf("phone001")
         private set
 
-    var serverWssUrl by mutableStateOf("wss://venous-emely-devotionally.ngrok-free.dev")
+    var serverWssUrl by mutableStateOf("wss://www.skjlab.xyz")
         private set
 
-    var deviceToken by mutableStateOf("secret-token")
+    var deviceToken by mutableStateOf("QiBEES_IkNJWq9_cOmowJLB8fzTrPaU6R5t4Av6Y7bw")
         private set
 
     var connectionState by mutableStateOf(ConnectionState.DISCONNECTED)
@@ -113,11 +115,18 @@ class MainViewModel : ViewModel() {
     var lastEventStatus by mutableStateOf("아직 감지 안 됨")
         private set
 
+    // SMS Notification States
+    var isSmsEnabled by mutableStateOf(false)
+        private set
+
+    var smsPhoneNumber by mutableStateOf("")
+        private set
+
     // Multi-rule Event States
     var eventRules by mutableStateOf<List<EventRule>>(
         listOf(
-            EventRule("1", "smoke_suspected", "critical", "If you find smoke or fire, say yes or no.", true),
-            EventRule("2", "no_helmet", "warning", "If someone is not wearing a helmet, say yes or no.", true)
+            EventRule("1", "smoke_suspected", "연기 및 화재 징후 감지", "critical", "If you find smoke or fire, say yes or no.", true),
+            EventRule("2", "no_helmet", "안전모 미착용 감지", "warning", "If someone is not wearing a helmet, say yes or no.", true)
         )
     )
         private set
@@ -150,14 +159,23 @@ class MainViewModel : ViewModel() {
         wsLogs = emptyList()
     }
 
+    fun getSeverityKorean(severity: String): String {
+        return when (severity.lowercase()) {
+            "critical" -> "심각"
+            "warning" -> "경고"
+            "info" -> "정보"
+            else -> "알림"
+        }
+    }
+
     fun loadSettings(context: Context) {
         if (isInitialized) return
         isInitialized = true
 
         val prefs: SharedPreferences = context.getSharedPreferences("connect_vlm_prefs", Context.MODE_PRIVATE)
         deviceId = prefs.getString("device_id", "phone001") ?: "phone001"
-        serverWssUrl = prefs.getString("server_wss_url", "wss://venous-emely-devotionally.ngrok-free.dev") ?: "wss://venous-emely-devotionally.ngrok-free.dev"
-        deviceToken = prefs.getString("device_token", "secret-token") ?: "secret-token"
+        serverWssUrl = prefs.getString("server_wss_url", "wss://www.skjlab.xyz") ?: "wss://www.skjlab.xyz"
+        deviceToken = prefs.getString("device_token", "QiBEES_IkNJWq9_cOmowJLB8fzTrPaU6R5t4Av6Y7bw") ?: "QiBEES_IkNJWq9_cOmowJLB8fzTrPaU6R5t4Av6Y7bw"
         endpointUrl = prefs.getString("endpoint_url", "http://localhost:8000/v1") ?: "http://localhost:8000/v1"
         modelName = prefs.getString("model_name", "Qwen2-VL-2B") ?: "Qwen2-VL-2B"
 
@@ -167,6 +185,9 @@ class MainViewModel : ViewModel() {
 
         isAutoEventEnabled = prefs.getBoolean("is_auto_event_enabled", false)
         autoEventIntervalMinutes = prefs.getInt("auto_event_interval", 1)
+
+        isSmsEnabled = prefs.getBoolean("is_sms_enabled", false)
+        smsPhoneNumber = prefs.getString("sms_phone_number", "") ?: ""
 
         val rulesJson = prefs.getString("event_rules_json", null)
         if (!rulesJson.isNullOrEmpty()) {
@@ -179,6 +200,7 @@ class MainViewModel : ViewModel() {
                         EventRule(
                             id = item.optString("id", UUID.randomUUID().toString()),
                             eventCode = item.optString("eventCode", "custom_event"),
+                            description = item.optString("description", ""),
                             severity = item.optString("severity", "warning"),
                             conditionPrompt = item.optString("conditionPrompt", ""),
                             isEnabled = item.optBoolean("isEnabled", true)
@@ -209,6 +231,7 @@ class MainViewModel : ViewModel() {
             jsonArray.put(JSONObject().apply {
                 put("id", rule.id)
                 put("eventCode", rule.eventCode)
+                put("description", rule.description)
                 put("severity", rule.severity)
                 put("conditionPrompt", rule.conditionPrompt)
                 put("isEnabled", rule.isEnabled)
@@ -226,6 +249,8 @@ class MainViewModel : ViewModel() {
             putString("report_prompt_text", reportPromptText)
             putBoolean("is_auto_event_enabled", isAutoEventEnabled)
             putInt("auto_event_interval", autoEventIntervalMinutes)
+            putBoolean("is_sms_enabled", isSmsEnabled)
+            putString("sms_phone_number", smsPhoneNumber)
             putString("event_rules_json", jsonArray.toString())
             apply()
         }
@@ -296,9 +321,20 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    fun addEventRule(context: Context, code: String, severity: String, prompt: String) {
+    fun toggleSms(context: Context, enabled: Boolean) {
+        isSmsEnabled = enabled
+        saveSettings(context)
+    }
+
+    fun updateSmsPhoneNumber(context: Context, number: String) {
+        smsPhoneNumber = number
+        saveSettings(context)
+    }
+
+    fun addEventRule(context: Context, code: String, description: String, severity: String, prompt: String) {
         val newRule = EventRule(
             eventCode = code.ifBlank { "custom_event" },
+            description = description,
             severity = severity,
             conditionPrompt = prompt
         )
@@ -456,13 +492,36 @@ class MainViewModel : ViewModel() {
                             onSuccess = { responseText ->
                                 if (responseText.contains("yes", ignoreCase = true)) {
                                     triggeredCount++
+                                    val descText = if (rule.description.isNotBlank()) " (${rule.description})" else ""
+                                    val eventTextToSend = rule.description.ifBlank { responseText }
+
+                                    // 1. Send WebSocket Event with Event Code Description in payload.text
                                     webSocketClient?.sendEvent(
                                         eventCode = rule.eventCode,
                                         severity = rule.severity,
-                                        text = "이벤트 감지 [${rule.eventCode}]: $responseText",
+                                        text = eventTextToSend,
                                         captureTimestamp = captureTimestamp
                                     )
-                                    addWsLog("🚨 Event 발생 [${rule.eventCode}]: $responseText")
+                                    addWsLog("🚨 Event 발생 [${rule.eventCode}$descText]: $eventTextToSend")
+
+                                    // 2. Send SMS Notification (Works even if server is disconnected)
+                                    if (isSmsEnabled && smsPhoneNumber.isNotBlank()) {
+                                        val permissionCheckSms = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS)
+                                        if (permissionCheckSms == PackageManager.PERMISSION_GRANTED) {
+                                            val sevKor = getSeverityKorean(rule.severity)
+                                            val eventDesc = rule.description.ifBlank { rule.eventCode }
+                                            val smsMessageText = "[$sevKor] $eventDesc"
+
+                                            val smsSuccess = SmsHelper.sendSms(context, smsPhoneNumber, smsMessageText)
+                                            if (smsSuccess) {
+                                                addWsLog("📱 [SMS 발송 성공] $smsPhoneNumber -> $smsMessageText")
+                                            } else {
+                                                addWsLog("📱 [SMS 발송 실패] $smsPhoneNumber -> $smsMessageText")
+                                            }
+                                        } else {
+                                            addWsLog("📱 [SMS 발송 불가] SEND_SMS 권한 없음")
+                                        }
+                                    }
                                 } else {
                                     addWsLog("Event 스캔 [${rule.eventCode}]: no (미발생)")
                                 }
@@ -790,20 +849,23 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    fun getVlmInputBitmap(bitmap: Bitmap): Bitmap {
+        val maxDimension = 1024
+        if (bitmap.width <= maxDimension && bitmap.height <= maxDimension) {
+            return bitmap
+        }
+        val aspect = bitmap.width.toFloat() / bitmap.height.toFloat()
+        val (newWidth, newHeight) = if (aspect > 1) {
+            maxDimension to (maxDimension / aspect).toInt()
+        } else {
+            (maxDimension * aspect).toInt() to maxDimension
+        }
+        return Bitmap.createScaledBitmap(bitmap, newWidth, newHeight, true)
+    }
+
     private fun bitmapToBase64(bitmap: Bitmap): String {
         val outputStream = ByteArrayOutputStream()
-        val maxDimension = 1024
-        val scaledBitmap = if (bitmap.width > maxDimension || bitmap.height > maxDimension) {
-            val aspect = bitmap.width.toFloat() / bitmap.height.toFloat()
-            val (newWidth, newHeight) = if (aspect > 1) {
-                maxDimension to (maxDimension / aspect).toInt()
-            } else {
-                (maxDimension * aspect).toInt() to maxDimension
-            }
-            Bitmap.createScaledBitmap(bitmap, newWidth, newHeight, true)
-        } else {
-            bitmap
-        }
+        val scaledBitmap = getVlmInputBitmap(bitmap)
         scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, outputStream)
         return Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
     }

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -68,6 +69,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -108,6 +110,18 @@ fun MainScreen(
             }
         } else {
             Toast.makeText(context, "카메라 권한이 필요합니다.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted: Boolean ->
+        if (isGranted) {
+            viewModel.toggleSms(context, true)
+            Toast.makeText(context, "SMS 전송 권한이 승인되었습니다.", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "SMS 전송 권한이 거부되었습니다.", Toast.LENGTH_SHORT).show()
+            viewModel.toggleSms(context, false)
         }
     }
 
@@ -234,7 +248,7 @@ fun MainScreen(
                         if (!isServerSettingsExpanded) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "ID: ${viewModel.deviceId} | 누르면 상세 설정이 열립니다.",
+                                text = "ID: ${viewModel.deviceId} | 토큰: ${viewModel.deviceToken.take(8)}... (클릭하여 설정 보기)",
                                 fontSize = 11.sp,
                                 color = Color.Gray,
                                 modifier = Modifier.clickable { isServerSettingsExpanded = true }
@@ -486,8 +500,9 @@ fun MainScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
 
                                     Column(modifier = Modifier.weight(1f)) {
+                                        val descText = if (rule.description.isNotBlank()) " (${rule.description})" else ""
                                         Text(
-                                            text = "[${rule.severity}] ${rule.eventCode}",
+                                            text = "[${rule.severity}] ${rule.eventCode}$descText",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = Color.Black
@@ -531,6 +546,84 @@ fun MainScreen(
                             color = Color(0xFFE65100),
                             fontWeight = FontWeight.Bold
                         )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // SMS Notification Section
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.White, RoundedCornerShape(6.dp))
+                                .border(1.dp, Color(0xFFFFB74D), RoundedCornerShape(6.dp))
+                                .padding(10.dp)
+                        ) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "📱 비상 SMS 알림 발송",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFE65100)
+                                    )
+                                    Switch(
+                                        checked = viewModel.isSmsEnabled,
+                                        onCheckedChange = { enabled ->
+                                            if (enabled) {
+                                                val hasSmsPermission = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.SEND_SMS
+                                                ) == PackageManager.PERMISSION_GRANTED
+
+                                                if (hasSmsPermission) {
+                                                    viewModel.toggleSms(context, true)
+                                                } else {
+                                                    smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                                                }
+                                            } else {
+                                                viewModel.toggleSms(context, false)
+                                            }
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                }
+
+                                if (viewModel.isSmsEnabled) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "수신 번호: ",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.DarkGray
+                                        )
+                                        OutlinedTextField(
+                                            value = viewModel.smsPhoneNumber,
+                                            onValueChange = { viewModel.updateSmsPhoneNumber(context, it) },
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 46.dp),
+                                            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
+                                            placeholder = { Text("01012345678 (선택)", fontSize = 11.sp, color = Color.Gray) }
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "※ 번호 입력은 선택사항입니다. 설정 시 비상 문자가 자동 발송됩니다.",
+                                        fontSize = 10.sp,
+                                        color = Color.Gray
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -860,6 +953,7 @@ fun MainScreen(
     // Add Event Rule Dialog
     if (showAddEventRuleDialog) {
         var tempCode by remember { mutableStateOf("") }
+        var tempDescription by remember { mutableStateOf("") }
         var tempSeverity by remember { mutableStateOf("warning") }
         var tempPrompt by remember { mutableStateOf("") }
 
@@ -874,6 +968,17 @@ fun MainScreen(
                         onValueChange = { tempCode = it },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text("Event Code 설명 (예: 연기 및 화재 징후 감지)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = tempDescription,
+                        onValueChange = { tempDescription = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("규칙 설명을 입력하세요.", color = Color.Gray) }
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -904,7 +1009,7 @@ fun MainScreen(
                 TextButton(
                     onClick = {
                         if (tempCode.isNotBlank() && tempPrompt.isNotBlank()) {
-                            viewModel.addEventRule(context, tempCode, tempSeverity, tempPrompt)
+                            viewModel.addEventRule(context, tempCode, tempDescription, tempSeverity, tempPrompt)
                             showAddEventRuleDialog = false
                         }
                     }
@@ -986,8 +1091,11 @@ fun MainScreen(
         )
     }
 
-    // Full Screen Image Dialog
+    // Full Screen Image Dialog (Displays exact VLM input image)
     if (showFullImageDialog && viewModel.selectedImageBitmap != null) {
+        val rawBitmap = viewModel.selectedImageBitmap!!
+        val vlmBitmap = viewModel.getVlmInputBitmap(rawBitmap)
+
         Dialog(
             onDismissRequest = { showFullImageDialog = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -995,18 +1103,39 @@ fun MainScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.9f))
+                    .background(Color.Black.copy(alpha = 0.92f))
                     .clickable { showFullImageDialog = false },
                 contentAlignment = Alignment.Center
             ) {
                 Image(
-                    bitmap = viewModel.selectedImageBitmap!!.asImageBitmap(),
-                    contentDescription = "확대된 이미지",
+                    bitmap = vlmBitmap.asImageBitmap(),
+                    contentDescription = "VLM 입력 이미지",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(24.dp)
+                        .padding(top = 60.dp, bottom = 24.dp, start = 16.dp, end = 16.dp)
                 )
+
+                // Top Resolution Info Badge
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "VLM 실제 입력 이미지",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "해상도: ${vlmBitmap.width} × ${vlmBitmap.height}px (원본: ${rawBitmap.width} × ${rawBitmap.height}px)",
+                        fontSize = 12.sp,
+                        color = Color(0xFFFFEB3B),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
 
                 IconButton(
                     onClick = { showFullImageDialog = false },
