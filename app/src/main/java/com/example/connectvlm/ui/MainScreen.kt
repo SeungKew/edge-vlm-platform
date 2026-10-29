@@ -91,6 +91,7 @@ fun MainScreen(
     var isEventCardExpanded by remember { mutableStateOf(false) }
     var showAddEventRuleDialog by remember { mutableStateOf(false) }
     var showFullImageDialog by remember { mutableStateOf(false) }
+    var showFullAnswerDialog by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -721,14 +722,30 @@ fun MainScreen(
                     }
                 }
 
-                // [3] 질의: Query Section
-                Text(
-                    text = "질의:",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.Black,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
+                // [3] 질의 및 응답 Section (Query & Answer Integrated)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "질의 및 응답:",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Black
+                    )
+
+                    if (viewModel.isVlmProcessing) {
+                        Text(
+                            text = "⏳ VLM 처리 중 (${viewModel.vlmStatusMessage})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFD84315)
+                        )
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -904,73 +921,76 @@ fun MainScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // [4] 응답: Answer Section
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "답변:",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Black
-                    )
-
-                    if (viewModel.isVlmProcessing) {
-                        Text(
-                            text = "⏳ VLM 처리 중 (${viewModel.vlmStatusMessage})",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFD84315)
-                        )
-                    }
-                }
-
+                // Integrated Response Box inside "질의 및 응답" (Click to expand wide)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
-                        .border(1.5.dp, if (viewModel.isVlmProcessing) Color(0xFFE65100) else Color.Gray)
-                        .background(Color.White)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (viewModel.answerText.isNotEmpty()) Color(0xFFF1F8E9) else Color(0xFFF5F5F5))
+                        .border(
+                            1.dp,
+                            if (viewModel.isVlmProcessing) Color(0xFFE65100) else if (viewModel.answerText.isNotEmpty()) Color(0xFFA5D6A7) else Color(0xFFE0E0E0),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable {
+                            if (viewModel.answerText.isNotEmpty()) {
+                                showFullAnswerDialog = true
+                            }
+                        }
                         .padding(12.dp)
                 ) {
-                    val answerScroll = rememberScrollState()
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "🤖 VLM 응답",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (viewModel.answerText.isNotEmpty()) Color(0xFF2E7D32) else Color.Gray
+                            )
+                            if (viewModel.answerText.isNotEmpty()) {
+                                Text(
+                                    text = "🔍 터치하여 넓게 보기",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF1976D2)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
                         if (viewModel.isVlmProcessing) {
                             LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 8.dp),
+                                    .padding(vertical = 4.dp),
                                 color = Color(0xFFE65100)
                             )
-                        }
-
-                        SelectionContainer {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(answerScroll)
-                            ) {
-                                if (viewModel.answerText.isEmpty()) {
-                                    Text(
-                                        text = "LLM 응답 또는 서버 질의 응답이 여기에 표시됩니다.",
-                                        color = Color.LightGray,
-                                        fontSize = 15.sp
-                                    )
-                                } else {
-                                    Text(
-                                        text = viewModel.answerText,
-                                        color = if (viewModel.answerText.startsWith("오류")) Color.Red else Color.Black,
-                                        fontSize = 16.sp,
-                                        fontWeight = if (viewModel.isLoading) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                }
-                            }
+                            Text(
+                                text = "VLM 처리 중입니다 (${viewModel.vlmStatusMessage})...",
+                                fontSize = 12.sp,
+                                color = Color(0xFFD84315)
+                            )
+                        } else if (viewModel.answerText.isEmpty()) {
+                            Text(
+                                text = "질의를 전송하면 응답이 여기에 표시됩니다. (터치 시 넓게 보기)",
+                                fontSize = 12.sp,
+                                color = Color.Gray
+                            )
+                        } else {
+                            Text(
+                                text = viewModel.answerText,
+                                fontSize = 13.sp,
+                                color = if (viewModel.answerText.startsWith("오류")) Color.Red else Color.Black,
+                                maxLines = 3,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -1246,5 +1266,48 @@ fun MainScreen(
                 }
             }
         }
+    }
+
+    // Full Answer Expanded Dialog (Tap to view full VLM response)
+    if (showFullAnswerDialog) {
+        AlertDialog(
+            onDismissRequest = { showFullAnswerDialog = false },
+            title = {
+                Text(
+                    text = "🤖 VLM 응답 결과 (전체)",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF2E7D32)
+                )
+            },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .background(Color(0xFFF9F9F9), RoundedCornerShape(8.dp))
+                        .padding(12.dp)
+                ) {
+                    val answerDialogScroll = rememberScrollState()
+                    SelectionContainer {
+                        Text(
+                            text = viewModel.answerText,
+                            fontSize = 15.sp,
+                            color = if (viewModel.answerText.startsWith("오류")) Color.Red else Color.Black,
+                            lineHeight = 22.sp,
+                            modifier = Modifier.verticalScroll(answerDialogScroll)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showFullAnswerDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                ) {
+                    Text("닫기", color = Color.White)
+                }
+            }
+        )
     }
 }
