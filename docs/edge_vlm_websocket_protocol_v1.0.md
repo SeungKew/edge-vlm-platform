@@ -237,6 +237,8 @@ WebSocket이 연결되면 장치는 **5초 내** `hello`를 전송하고, 서버
 
 `battery_percent`: 0~100 또는 null(정보 접근 불가), `charging`: boolean 또는 null, `camera_state`: `ready | unavailable`, `vlm_state`: `idle | busy | error`. 기본 전송 주기 30초. WebSocket Ping/Pong과 별개로 표시용 상태 메시지다.
 
+서버가 `hello_ack.payload.heartbeat_interval_sec`로 상태 전송 주기를 안내하면 장치는 해당 양의 정수(초)를 사용한다(E-08). 설정이 없을 때의 기본값은 30초이며, 현재 서버 설정은 `config.json`의 `server.heartbeat_interval_sec=60`이다. 변경값은 재접속 핸드셰이크에서 전달하며 연결 중 별도 갱신 메시지는 없다.
+
 ### 5.7 접수 확인: `ack`
 
 `report` 및 `event`를 DB에 **성공적으로 커밋한 경우** 서버가 ACK를 전송한다. 질의(`query`)를 수신한 장치는 **5초 내** `ack`를 전송하되, 이는 **작업 수락**만 의미하고 추론 완료는 뜻하지 않는다.

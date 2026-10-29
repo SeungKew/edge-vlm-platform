@@ -93,6 +93,7 @@ class VirtualDevice:
         self.queue = PendingQueue(queue_path)
         self.report_text = report_text
         self.auto_status = auto_status
+        self.heartbeat_interval_sec = 30
         self._busy = False
         self.received_queries: list[dict] = []
 
@@ -123,6 +124,12 @@ class VirtualDevice:
                 }), ensure_ascii=False))
                 raw = await asyncio.wait_for(ws.recv(), timeout=10)
                 print(f"[sim] hello_ack: {raw[:160]}")
+                hello_ack = json.loads(raw)
+                payload = hello_ack.get("payload", {})
+                interval = payload.get("heartbeat_interval_sec", 30)
+                self.heartbeat_interval_sec = (
+                    interval if isinstance(interval, int) and not isinstance(interval, bool) and interval > 0 else 30
+                )
             # resend unacked with SAME message_id (P-11)
             for m in list(self.queue.items):
                 await ws.send(json.dumps(m, ensure_ascii=False))
@@ -153,7 +160,7 @@ class VirtualDevice:
 
     async def _status_loop(self, ws) -> None:
         while True:
-            await asyncio.sleep(30)
+            await asyncio.sleep(self.heartbeat_interval_sec)
             try:
                 await ws.send(json.dumps(envelope(self.device_id, "status", {
                     "battery_percent": 85, "charging": True,

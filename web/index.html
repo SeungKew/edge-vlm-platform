@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Edge VLM 관제</title>
-<link rel="stylesheet" href="/static/styles.css">
+<title>AI 현장눈 지능형 상황분석</title>
+<link rel="stylesheet" href="/static/styles.css?v=20261029-analysis1">
 </head>
 <body>
 <aside id="alarm-banner" hidden>
@@ -13,7 +13,7 @@
 </aside>
 
 <header id="topbar">
-  <h1>Edge VLM 관제</h1>
+  <h1>AI 현장눈 지능형 상황분석</h1>
   <span id="online-count" class="chip">-</span>
   <button id="alarm-btn" type="button" title="미처리 알림" class="chip" hidden></button>
   <span id="poll-info" class="muted"></span>
@@ -39,6 +39,23 @@
       <div id="alert-list" class="alert-list"></div>
       <p id="alert-empty" class="muted">활성 알람 없음 (warning/critical 이벤트가 여기 고정 표시됩니다)</p>
     </div>
+  </section>
+  <section class="card" id="analysis-card">
+    <h2>지능형 상황 분석</h2>
+    <form id="analysis-form">
+      <label for="analysis-prompt">기간별 변화 조회</label>
+      <div class="analysis-input-row">
+        <textarea id="analysis-prompt" rows="2" maxlength="2000" required
+          placeholder="예: 어제 오후 3시부터 6시까지 무슨 변화가 있었어?"></textarea>
+        <button id="analysis-btn" type="submit">조회·분석</button>
+        <button id="analysis-cancel" type="button" hidden>중지</button>
+        <button id="analysis-reset" type="button">초기화</button>
+      </div>
+    </form>
+    <p class="muted">전체 장치의 보고·이벤트를 수신 시간 기준으로 조회합니다. 기간은 현재 브라우저 시간대로 해석합니다.</p>
+    <p id="analysis-status" aria-live="polite"></p>
+    <p id="analysis-range" class="muted"></p>
+    <div id="analysis-answer" class="md-body" role="region" aria-label="기간별 상황 분석 답변" tabindex="0"></div>
   </section>
   <section class="card query-wide" id="query-card">
     <div class="query-row">
@@ -106,6 +123,6 @@
     <button id="delete-confirm-btn" class="danger" type="button" disabled>모두 삭제</button>
   </div>
 </dialog>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=20261029-status-elapsed2"></script>
 </body>
 </html>

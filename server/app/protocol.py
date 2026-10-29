@@ -175,7 +175,9 @@ def _new_id() -> str:
     return str(uuid.uuid4())
 
 
-def build_hello_ack(device_id: str, query_timeout_sec: int, max_bytes: int) -> dict:
+def build_hello_ack(
+    device_id: str, query_timeout_sec: int, max_bytes: int, heartbeat_interval_sec: int = 30,
+) -> dict:
     return {
         "protocol_version": PROTOCOL_VERSION,
         "type": "hello_ack",
@@ -184,7 +186,7 @@ def build_hello_ack(device_id: str, query_timeout_sec: int, max_bytes: int) -> d
         "timestamp": now_iso(),
         "request_id": None,
         "payload": {
-            "heartbeat_interval_sec": 30,
+            "heartbeat_interval_sec": heartbeat_interval_sec,
             "query_timeout_sec": query_timeout_sec,
             "max_message_bytes": max_bytes,
         },

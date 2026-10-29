@@ -10,12 +10,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, Header, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import auth, config, protocol
 from .connections import ConnectionManager
 from .db import Database, utcnow_iso
+from .analysis import AnalysisError, AnalysisRequest, AnalysisService, validate_configuration
 
 log = logging.getLogger("edge-vlm")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -24,6 +25,7 @@ DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 db: Database | None = None
 manager = ConnectionManager()
+analysis_service = AnalysisService()
 _sweeper_task: asyncio.Task | None = None
 
 
@@ -182,6 +184,16 @@ async def get_query(request_id: str):
     }
 
 
+@app.post("/api/v1/analysis", dependencies=[Depends(auth.require_admin)], response_model=None)
+async def analyze_history(body: AnalysisRequest) -> StreamingResponse | JSONResponse:
+    try:
+        validate_configuration()
+    except AnalysisError as exc:
+        return JSONResponse(status_code=503, content={"error_code": exc.code, "message": exc.message})
+    return StreamingResponse(analysis_service.events(get_db(), body), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 # ---------------- Web UI (M2, same process; M1 REST/WS contract unchanged) ----------------
 
 import os as _os
@@ -278,7 +290,10 @@ async def device_ws(websocket: WebSocket, device_id: str):
         store.set_online(device_id, str(first["payload"].get("app_version")))
         store.touch(device_id)
         await websocket.send_text(
-            json.dumps(protocol.build_hello_ack(device_id, config.QUERY_TIMEOUT_DEFAULT_SEC, config.MAX_MESSAGE_BYTES))
+            json.dumps(protocol.build_hello_ack(
+                device_id, config.QUERY_TIMEOUT_DEFAULT_SEC, config.MAX_MESSAGE_BYTES,
+                heartbeat_interval_sec=config.HEARTBEAT_INTERVAL_SEC,
+            ))
         )
         log.info("hello_ack device=%s", device_id)
 

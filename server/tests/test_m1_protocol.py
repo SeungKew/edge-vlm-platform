@@ -21,7 +21,7 @@ def test_P01_hello_ack_and_online(setup, ws_url):
     with ws_connect(c, ws_url) as ws:
         ack = do_hello(ws)
         assert ack["type"] == "hello_ack"
-        assert ack["payload"]["heartbeat_interval_sec"] == 30
+        assert ack["payload"]["heartbeat_interval_sec"] == setup["main"].config.HEARTBEAT_INTERVAL_SEC
         assert ack["payload"]["max_message_bytes"] == 65536
     r = c.get("/api/v1/devices", headers=h)
     dev = [d for d in r.json()["devices"] if d["device_id"] == DEVICE_ID][0]

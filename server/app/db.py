@@ -215,6 +215,23 @@ class Database:
             out.append(d)
         return out
 
+    def reports_between(self, start: str, end: str, limit: int) -> list[dict]:
+        """E-05: all devices, server receipt time [start, end), chronological order."""
+        with _lock:
+            rows = self.conn.execute(
+                "SELECT * FROM messages WHERE type IN ('report','event')"
+                " AND julianday(received_at)>=julianday(?)"
+                " AND julianday(received_at)<julianday(?)"
+                " ORDER BY julianday(received_at), id LIMIT ?",
+                (start, end, limit),
+            ).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json"))
+            out.append(item)
+        return out
+
     # -- queries --
     def create_query(
         self, request_id: str, device_id: str, prompt: str, expires_at: str

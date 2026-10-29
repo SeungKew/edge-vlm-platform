@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+from .llm_config import DEFAULT_CONFIG_PATH, load_llm_settings, load_server_settings
+
 
 def _int(name: str, default: int) -> int:
     try:
@@ -22,4 +24,28 @@ REQUIRE_ADMIN_AUTH = os.getenv("EDGE_VLM_REQUIRE_ADMIN_AUTH", "true").lower() no
 HELLO_TIMEOUT_SEC = _int("EDGE_VLM_HELLO_TIMEOUT_SEC", 5)
 QUERY_TIMEOUT_DEFAULT_SEC = _int("EDGE_VLM_QUERY_TIMEOUT_DEFAULT_SEC", 60)
 MAX_MESSAGE_BYTES = _int("EDGE_VLM_MAX_MESSAGE_BYTES", 65536)
-HEARTBEAT_INTERVAL_SEC = 30
+
+# E-06: JSON contains connection settings and a key reference, never the key itself.
+LLM_CONFIG_PATH = os.getenv("EDGE_VLM_CONFIG_PATH", str(DEFAULT_CONFIG_PATH))
+try:
+    HEARTBEAT_INTERVAL_SEC = load_server_settings(LLM_CONFIG_PATH).heartbeat_interval_sec
+except (OSError, ValueError):
+    HEARTBEAT_INTERVAL_SEC = 30  # protocol default for missing/invalid settings
+
+try:
+    _llm = load_llm_settings(LLM_CONFIG_PATH)
+    LOCAL_LLM_CONFIG_ERROR = False
+except (OSError, ValueError):
+    # Keep device/server features available. Analysis returns a sanitized 503.
+    _llm = None
+    LOCAL_LLM_CONFIG_ERROR = True
+
+LOCAL_LLM_BASE_URL = os.getenv("LOCAL_LLM_BASE_URL", _llm.base_url if _llm else "")
+LOCAL_LLM_MODEL = _llm.model if _llm else ""
+LOCAL_LLM_API_KEY = os.getenv(_llm.api_key_env, "") if _llm else ""
+LOCAL_LLM_TIMEOUT_SEC = max(1, _int("LOCAL_LLM_TIMEOUT_SEC", _llm.timeout_sec if _llm else 300))
+LOCAL_LLM_MAX_TOKENS = _llm.max_tokens if _llm else 4096
+LOCAL_LLM_PERIOD_MAX_TOKENS = _llm.period_max_tokens if _llm else 512
+LOCAL_LLM_MAX_CONTEXT_BYTES = _llm.max_context_bytes if _llm else 96000
+LOCAL_LLM_JSON_MODE = _llm.json_mode if _llm else True
+LOCAL_LLM_EXTRA_BODY = _llm.extra_body if _llm else {}

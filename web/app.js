@@ -20,6 +20,7 @@ let maxSeenId = null, oldestLoadedId = null; // timeline cursors (top-incrementa
 let devicesCache = [], latestByDev = new Map();
 let soundOn = localStorage.getItem("edge_sound") !== "off";
 let audioCtx = null;
+let analysisController = null;
 
 const token = () => sessionStorage.getItem("edge_admin_token");
 function authHeaders() {
@@ -180,7 +181,7 @@ function renderDevices() {
     head.append(dot, name, st);
     c.appendChild(head);
     const meta = document.createElement("div"); meta.className = "muted";
-    meta.textContent = `마지막 수신 ${rel(d.last_seen_at)} · 앱 ${d.app_version || "-"}`;
+    meta.textContent = `마지막 수신 ${rel(d.last_seen_at).replace(/ 전$/, " 경과")} · 앱 ${d.app_version || "-"}`;
     c.appendChild(meta);
     const chips = document.createElement("div"); chips.className = "chips";
     const s = d.status;
@@ -190,13 +191,22 @@ function renderDevices() {
         pair("배터리", s.battery_percent == null ? "-" : `${s.battery_percent}%`),
         pair("카메라", s.camera_state || "-"),
         pair("VLM", s.vlm_state || "-"),
-        pair("수신", rel(s.received_at)),
+        pair("상태 갱신", rel(s.received_at).replace(/ 전$/, " 경과")),
       );
     } else { chips.append(pair("상태", "미수신")); }
     c.appendChild(chips);
     const last = latestByDev.get(d.device_id);
     const snip = document.createElement("div"); snip.className = "snippet";
-    snip.textContent = last ? `${last.type === "event" ? "⚠" : "•"} ${reportText(last)}` : "최근 보고 없음";
+    if (last) {
+      const preview = document.createElement("button");
+      preview.type = "button";
+      preview.className = "snippet-preview";
+      preview.textContent = `${last.type === "event" ? "⚠" : "•"} ${reportText(last)}`;
+      preview.title = "클릭하면 전체 내용을 볼 수 있습니다";
+      preview.setAttribute("aria-label", `${d.device_id} 최근 보고·이벤트 상세 보기`);
+      preview.addEventListener("click", () => openDetail(last));
+      snip.appendChild(preview);
+    } else { snip.textContent = "최근 보고 없음"; }
     c.appendChild(snip);
     grid.appendChild(c);
   }
@@ -255,7 +265,8 @@ async function pollTimeline() {
     const tb = $("report-rows");
     const firstLoad = maxSeenId == null; // hydration: restored alerts must not beep
     const fresh = firstLoad ? rows : rows.filter((x) => x.id > maxSeenId);
-    for (const rep of fresh) {
+    // API rows are newest first; prepend oldest first to preserve that order.
+    for (const rep of [...fresh].reverse()) {
       tb.insertBefore(makeRow(rep), tb.firstChild);
       latestByDev.set(rep.device_id, rep);
       if (rep.type === "event" && (rep.payload.severity === "warning" || rep.payload.severity === "critical")) {
@@ -373,8 +384,105 @@ async function pollQuery(rid) {
   await step();
 }
 
+/* local LLM history analysis: separate from live device queries */
+async function readAnalysisStream(response, onEvent) {
+  if (!response.body) throw new Error("분석 응답 스트림을 읽을 수 없습니다.");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "", finished = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const data = frame.split("\n").filter(line => line.startsWith("data: "))
+          .map(line => line.slice(6)).join("\n");
+        if (!data) continue;
+        const event = JSON.parse(data);
+        if (event.type === "error") throw new Error(event.message || "분석에 실패했습니다.");
+        onEvent(event);
+        if (event.type === "done") { finished = true; return; }
+      }
+      if (done) break;
+    }
+    throw new Error("분석 연결이 종료되었습니다. 답변이 일부만 표시되었을 수 있습니다.");
+  } finally {
+    if (!finished) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+$("analysis-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (analysisController) return;
+  const prompt = $("analysis-prompt").value.trim();
+  if (!prompt) { $("analysis-status").textContent = "기간을 포함한 질문을 입력하세요."; return; }
+  const controller = new AbortController();
+  analysisController = controller;
+  $("analysis-btn").disabled = true;
+  $("analysis-cancel").hidden = false;
+  $("analysis-status").classList.remove("error");
+  $("analysis-status").textContent = "분석을 요청하고 있습니다…";
+  $("analysis-range").textContent = "";
+  $("analysis-answer").innerHTML = "";
+  let answer = "";
+  try {
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul";
+    const response = await api("/api/v1/analysis", {
+      method: "POST", headers: authHeaders(), signal: controller.signal,
+      body: JSON.stringify({ prompt, timezone }),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.message || "분석 요청에 실패했습니다. 입력 내용과 서버 설정을 확인하세요.");
+    }
+    await readAnalysisStream(response, event => {
+      if (controller.signal.aborted || analysisController !== controller) return;
+      if (event.type === "status") $("analysis-status").textContent = event.text;
+      if (event.type === "meta") {
+        const fmt = value => new Date(value).toLocaleString("ko-KR", { timeZone: event.timezone });
+        $("analysis-range").textContent = `${fmt(event.start)} ~ ${fmt(event.end)} · ${event.timezone} · 기록 ${event.count}건`;
+      }
+      if (event.type === "delta") { answer += event.text; renderMD("analysis-answer", answer); }
+      if (event.type === "done") $("analysis-status").textContent = "분석 완료";
+    });
+  } catch (error) {
+    if (analysisController === controller && !$("dash").hidden && error.message !== "auth") {
+      $("analysis-status").classList.add("error");
+      $("analysis-status").textContent = controller.signal.aborted ? "분석을 중지했습니다. 표시된 답변은 일부일 수 있습니다."
+        : (error instanceof TypeError ? "서버 연결에 실패했습니다. 잠시 후 다시 요청하세요." : error.message);
+    }
+  } finally {
+    if (analysisController === controller) {
+      analysisController = null;
+      $("analysis-btn").disabled = false;
+      $("analysis-cancel").hidden = true;
+    }
+  }
+});
+$("analysis-cancel").addEventListener("click", () => analysisController?.abort());
+
+function resetAnalysis(focusInput = false) {
+  analysisController?.abort();
+  analysisController = null;
+  $("analysis-form").reset();
+  $("analysis-answer").innerHTML = "";
+  $("analysis-answer").scrollTop = 0;
+  $("analysis-range").textContent = "";
+  $("analysis-status").textContent = "";
+  $("analysis-status").classList.remove("error");
+  $("analysis-btn").disabled = false;
+  $("analysis-cancel").hidden = true;
+  if (focusInput) $("analysis-prompt").focus();
+}
+$("analysis-reset").addEventListener("click", () => resetAnalysis(true));
+
 /* auth + boot */
 function showLogin() {
+  resetAnalysis();
   clearInterval(pollTimer); clearInterval(dashTimer);
   sessionStorage.removeItem("edge_admin_token");
   $("dash").hidden = true; $("login-section").hidden = false; $("logout-btn").hidden = true;
