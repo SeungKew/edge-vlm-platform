@@ -20,7 +20,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.connectvlm.R
@@ -45,7 +44,7 @@ fun SplashScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(24.dp)
         ) {
-            // Splash Image provided by user
+            // Splash Image provided by user (contains '현장눈' logo)
             Image(
                 painter = painterResource(id = R.drawable.splash_image),
                 contentDescription = "AI 현장눈 스플래시 이미지",
@@ -55,16 +54,7 @@ fun SplashScreen(
                     .clip(RoundedCornerShape(20.dp))
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Text(
-                text = "AI 현장눈",
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             Text(
                 text = "IoT Edge VLM Real-time Vision Monitoring",
@@ -72,7 +62,7 @@ fun SplashScreen(
                 color = Color(0xFFAAAAAA)
             )
 
-            Spacer(modifier = Modifier.height(36.dp))
+            Spacer(modifier = Modifier.height(32.dp))
 
             CircularProgressIndicator(
                 color = Color(0xFF4CAF50),
