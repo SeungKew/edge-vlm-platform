@@ -3,13 +3,16 @@ package com.example.connectvlm
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +26,7 @@ import com.example.connectvlm.data.EdgeWebSocketClient
 import com.example.connectvlm.data.LlmApiClient
 import com.example.connectvlm.data.PendingQueue
 import com.example.connectvlm.data.SmsHelper
+import com.example.connectvlm.service.VlmForegroundService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -265,6 +269,7 @@ class MainViewModel : ViewModel() {
             pendingQueue = pendingQueue,
             onStateChanged = { state ->
                 connectionState = state
+                updateServiceState(context)
             },
             onLogMessage = { logMsg ->
                 addWsLog(logMsg)
@@ -280,6 +285,44 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    var isIgnoringBatteryOptimizations by mutableStateOf(false)
+        private set
+
+    fun checkBatteryOptimization(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            isIgnoringBatteryOptimizations = pm.isIgnoringBatteryOptimizations(context.packageName)
+        } else {
+            isIgnoringBatteryOptimizations = true
+        }
+    }
+
+    fun requestIgnoreBatteryOptimization(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
+        }
+    }
+
+    fun updateServiceState(context: Context) {
+        val shouldRunService = isAutoReportEnabled || isAutoEventEnabled || connectionState == ConnectionState.CONNECTED || connectionState == ConnectionState.CONNECTING
+        if (shouldRunService) {
+            VlmForegroundService.startService(context)
+        } else {
+            VlmForegroundService.stopService(context)
+        }
+    }
+
     fun toggleAutoReport(context: Context, enabled: Boolean) {
         isAutoReportEnabled = enabled
         saveSettings(context)
@@ -288,6 +331,7 @@ class MainViewModel : ViewModel() {
         } else {
             stopAutoReportTimer()
         }
+        updateServiceState(context)
     }
 
     fun updateAutoReportInterval(context: Context, minutes: Int) {
@@ -311,6 +355,7 @@ class MainViewModel : ViewModel() {
         } else {
             stopAutoEventTimer()
         }
+        updateServiceState(context)
     }
 
     fun updateAutoEventInterval(context: Context, minutes: Int) {
@@ -621,6 +666,7 @@ class MainViewModel : ViewModel() {
         } else {
             webSocketClient?.disconnect()
         }
+        updateServiceState(context)
     }
 
     private fun handleServerQuery(

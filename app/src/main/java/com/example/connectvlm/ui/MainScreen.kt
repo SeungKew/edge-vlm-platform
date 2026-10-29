@@ -3,6 +3,7 @@ package com.example.connectvlm.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -89,8 +90,22 @@ fun MainScreen(
     var showAddEventRuleDialog by remember { mutableStateOf(false) }
     var showFullImageDialog by remember { mutableStateOf(false) }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted: Boolean ->
+        if (!isGranted) {
+            Toast.makeText(context, "백그라운드 동작 알림 권한이 거부되었습니다.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.loadSettings(context)
+        viewModel.checkBatteryOptimization(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -300,6 +315,58 @@ fun MainScreen(
                                     modifier = Modifier.weight(1f).heightIn(min = 54.dp),
                                     textStyle = LocalTextStyle.current.copy(fontSize = 13.sp)
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // Card 1.5: Background Service & Battery Optimization Card
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (viewModel.isIgnoringBatteryOptimizations) Color(0xFFF1F8E9) else Color(0xFFFFF3E0)
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (viewModel.isIgnoringBatteryOptimizations) Color(0xFFC5E1A5) else Color(0xFFFFCC80)
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (viewModel.isIgnoringBatteryOptimizations) "백그라운드 모니터링 준비됨" else "⚠️ 화면 꺼짐 백그라운드 설정 필요",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (viewModel.isIgnoringBatteryOptimizations) Color(0xFF33691E) else Color(0xFFE65100)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = if (viewModel.isIgnoringBatteryOptimizations)
+                                "화면이 꺼져도 백그라운드 서비스 및 WakeLock으로 모니터링이 지속 동작합니다."
+                            else
+                                "화면이 꺼졌을 때 센싱 및 VLM 분석이 멈추지 않도록 배터리 최적화 예외 설정이 권장됩니다.",
+                            fontSize = 11.sp,
+                            color = Color.DarkGray
+                        )
+
+                        if (!viewModel.isIgnoringBatteryOptimizations) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = { viewModel.requestIgnoreBatteryOptimization(context) },
+                                modifier = Modifier.fillMaxWidth().height(36.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100)),
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text("배터리 최적화 제외 설정", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
