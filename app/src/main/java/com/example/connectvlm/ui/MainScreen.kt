@@ -730,20 +730,46 @@ fun MainScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "질의 및 응답:",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Black
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "💬",
+                            fontSize = 16.sp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "질의 및 응답",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1B5E20)
+                        )
+                    }
 
                     if (viewModel.isVlmProcessing) {
-                        Text(
-                            text = "⏳ VLM 처리 중 (${viewModel.vlmStatusMessage})",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFD84315)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .background(Color(0xFFFFCC80), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "⏳ VLM 처리 중...",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFE65100)
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .background(Color(0xFFE8F5E9), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "✨ AI 비전 분석 대기",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF2E7D32)
+                            )
+                        }
                     }
                 }
 
@@ -751,107 +777,66 @@ fun MainScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Top
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.width(140.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(140.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFFC8C8C8))
-                                .border(1.dp, Color.Gray, RoundedCornerShape(8.dp))
-                                .clickable {
-                                    if (viewModel.selectedImageBitmap != null) {
-                                        showFullImageDialog = true
-                                    } else {
-                                        imagePickerLauncher.launch("image/*")
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val bitmap = viewModel.selectedImageBitmap
-                            if (bitmap != null) {
-                                Image(
-                                    bitmap = bitmap.asImageBitmap(),
-                                    contentDescription = "첨부된 이미지",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .align(Alignment.TopEnd)
-                                        .background(Color.Red, CircleShape)
-                                        .clickable {
-                                            viewModel.removeImage()
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "이미지 삭제",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "이미지 첨부",
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(56.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Button(
-                            onClick = {
-                                val hasPermission = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.CAMERA
-                                ) == PackageManager.PERMISSION_GRANTED
-
-                                if (hasPermission) {
-                                    viewModel.captureRearCameraImage(context) { errorMsg ->
-                                        Toast.makeText(context, errorMsg, Toast.LENGTH_SHORT).show()
-                                    }
+                    // Left 140dp Image Preview Box
+                    Box(
+                        modifier = Modifier
+                            .size(140.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFFE0E0E0))
+                            .border(1.dp, Color.Gray, RoundedCornerShape(8.dp))
+                            .clickable {
+                                if (viewModel.selectedImageBitmap != null) {
+                                    showFullImageDialog = true
                                 } else {
-                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    imagePickerLauncher.launch("image/*")
                                 }
                             },
-                            enabled = !viewModel.isCapturingCamera,
-                            shape = RoundedCornerShape(6.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFC0C0C0),
-                                contentColor = Color.Black,
-                                disabledContainerColor = Color.LightGray,
-                                disabledContentColor = Color.DarkGray
-                            ),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(38.dp)
-                        ) {
-                            Text(
-                                text = if (viewModel.isCapturingCamera) "촬영중..." else "후면카메라",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bitmap = viewModel.selectedImageBitmap
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = "첨부된 이미지",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .align(Alignment.TopEnd)
+                                    .background(Color.Red, CircleShape)
+                                    .clickable {
+                                        viewModel.removeImage()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "이미지 삭제",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "이미지 첨부",
+                                tint = Color.Black,
+                                modifier = Modifier.size(56.dp)
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.width(12.dp))
 
+                    // Right Query Prompt Text Field (Reduced Height to 140dp)
                     OutlinedTextField(
                         value = viewModel.queryText,
                         onValueChange = { viewModel.updateQueryText(it) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(186.dp),
+                            .height(140.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             unfocusedBorderColor = Color.Gray,
                             focusedBorderColor = Color.DarkGray,
@@ -860,28 +845,66 @@ fun MainScreen(
                             focusedTextColor = Color.Black,
                             unfocusedTextColor = Color.Black
                         ),
-                        shape = RoundedCornerShape(0.dp),
+                        shape = RoundedCornerShape(8.dp),
                         placeholder = {
                             Text("질의할 내용을 입력하세요.", color = Color.Gray)
                         }
                     )
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
+                // Horizontally Aligned Buttons Row (Rear Camera, Send, Reset)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 140.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Rear Camera Button (Matching left 140dp width)
+                    Button(
+                        onClick = {
+                            val hasPermission = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED
+
+                            if (hasPermission) {
+                                viewModel.captureRearCameraImage(context) { errorMsg ->
+                                    Toast.makeText(context, errorMsg, Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                        enabled = !viewModel.isCapturingCamera,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF455A64),
+                            contentColor = Color.White,
+                            disabledContainerColor = Color.LightGray,
+                            disabledContentColor = Color.DarkGray
+                        ),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .width(140.dp)
+                            .height(42.dp)
+                    ) {
+                        Text(
+                            text = if (viewModel.isCapturingCamera) "촬영중..." else "📷 후면카메라",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+
+                    // Send Button
                     Button(
                         onClick = { viewModel.sendQuery() },
                         enabled = !viewModel.isLoading,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFC0C0C0),
-                            contentColor = Color.Black,
+                            containerColor = Color(0xFF2E7D32),
+                            contentColor = Color.White,
                             disabledContainerColor = Color.LightGray,
                             disabledContentColor = Color.DarkGray
                         ),
@@ -891,30 +914,31 @@ fun MainScreen(
                             .height(42.dp)
                     ) {
                         Text(
-                            text = if (viewModel.isLoading) "전송 중..." else "전송",
-                            fontSize = 15.sp,
+                            text = if (viewModel.isLoading) "전송 중..." else "🚀 전송",
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
                         )
                     }
 
+                    // Reset Button
                     Button(
                         onClick = { viewModel.resetQuery() },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFE0E0E0),
-                            contentColor = Color.Black
+                            containerColor = Color(0xFFCFD8DC),
+                            contentColor = Color(0xFF263238)
                         ),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier
-                            .weight(1.2f)
+                            .weight(1f)
                             .height(42.dp)
                     ) {
                         Text(
-                            text = "질의 리셋",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Normal,
+                            text = "🔄 질의 리셋",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -999,16 +1023,39 @@ fun MainScreen(
 
                 // [5] 로그: Real-time Terminal Log Section
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "서버 통신 로그:",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Black
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "📟",
+                            fontSize = 16.sp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "실시간 서버 통신 로그",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.Black
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(Color(0xFF333333), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "${viewModel.wsLogs.size}건",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF4CAF50)
+                            )
+                        }
+                    }
+
                     TextButton(
                         onClick = { viewModel.clearWsLogs() },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
