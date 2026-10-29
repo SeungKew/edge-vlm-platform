@@ -8,8 +8,13 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.example.connectvlm.ui.MainScreen
+import com.example.connectvlm.ui.SplashScreen
 import com.example.connectvlm.ui.theme.ConnectVLMTheme
 
 class MainActivity : ComponentActivity() {
@@ -21,11 +26,19 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             ConnectVLMTheme {
+                var showSplash by remember { mutableStateOf(true) }
+
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    MainScreen(
-                        viewModel = viewModel,
-                        modifier = Modifier.padding(innerPadding)
-                    )
+                    if (showSplash) {
+                        SplashScreen(
+                            onTimeout = { showSplash = false }
+                        )
+                    } else {
+                        MainScreen(
+                            viewModel = viewModel,
+                            modifier = Modifier.padding(innerPadding)
+                        )
+                    }
                 }
             }
         }
