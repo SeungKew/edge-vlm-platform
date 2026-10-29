@@ -178,10 +178,10 @@ fun MainScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "👁️‍🗨️🧠",
-                        fontSize = 22.sp
+                        text = "👁️‍🗨️",
+                        fontSize = 40.sp
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "AI 현장눈",
                         color = Color.Black,
