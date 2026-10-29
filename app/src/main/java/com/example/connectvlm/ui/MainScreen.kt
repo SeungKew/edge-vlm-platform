@@ -178,8 +178,8 @@ fun MainScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "👁️‍🗨️",
-                        fontSize = 20.sp
+                        text = "👁️‍🗨️🧠",
+                        fontSize = 22.sp
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
