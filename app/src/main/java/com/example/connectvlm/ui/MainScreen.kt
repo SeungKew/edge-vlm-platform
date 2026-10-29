@@ -87,6 +87,8 @@ fun MainScreen(
     val context = LocalContext.current
     var showEndpointDialog by remember { mutableStateOf(false) }
     var isServerSettingsExpanded by remember { mutableStateOf(false) }
+    var isReportCardExpanded by remember { mutableStateOf(false) }
+    var isEventCardExpanded by remember { mutableStateOf(false) }
     var showAddEventRuleDialog by remember { mutableStateOf(false) }
     var showFullImageDialog by remember { mutableStateOf(false) }
 
@@ -198,11 +200,11 @@ fun MainScreen(
                     .imePadding()
                     .verticalScroll(rememberScrollState())
             ) {
-                // Card 1: IoT Edge Server Connection Card (Expandable)
+                // Card 0: IoT Edge Server Connection Card (Expandable)
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 14.dp),
+                        .padding(bottom = 12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFF8F9FA)),
                     border = BorderStroke(1.dp, Color(0xFFE0E0E0))
                 ) {
@@ -256,6 +258,37 @@ fun MainScreen(
                                     text = if (viewModel.connectionState == ConnectionState.DISCONNECTED) "서버 연결" else "연결 해제",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Battery Optimization Status Chip
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (!viewModel.isIgnoringBatteryOptimizations) {
+                                        viewModel.requestIgnoreBatteryOptimization(context)
+                                    }
+                                }
+                        ) {
+                            val (bgChipColor, bgChipText, bgTextColor) = if (viewModel.isIgnoringBatteryOptimizations) {
+                                Triple(Color(0xFFE8F5E9), "🟢 백그라운드 모니터링 준비됨", Color(0xFF2E7D32))
+                            } else {
+                                Triple(Color(0xFFFFF3E0), "⚠️ 백그라운드 배터리 최적화 제외 필요 (터치하여 설정)", Color(0xFFE65100))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(bgChipColor, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = bgChipText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = bgTextColor
                                 )
                             }
                         }
@@ -320,63 +353,11 @@ fun MainScreen(
                     }
                 }
 
-                // Card 1.5: Background Service & Battery Optimization Card
+                // [1] 리포트: Auto Periodic Report (report) Card (Collapsible)
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 14.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (viewModel.isIgnoringBatteryOptimizations) Color(0xFFF1F8E9) else Color(0xFFFFF3E0)
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        if (viewModel.isIgnoringBatteryOptimizations) Color(0xFFC5E1A5) else Color(0xFFFFCC80)
-                    )
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = if (viewModel.isIgnoringBatteryOptimizations) "백그라운드 모니터링 준비됨" else "⚠️ 화면 꺼짐 백그라운드 설정 필요",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (viewModel.isIgnoringBatteryOptimizations) Color(0xFF33691E) else Color(0xFFE65100)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Text(
-                            text = if (viewModel.isIgnoringBatteryOptimizations)
-                                "화면이 꺼져도 백그라운드 서비스 및 WakeLock으로 모니터링이 지속 동작합니다."
-                            else
-                                "화면이 꺼졌을 때 센싱 및 VLM 분석이 멈추지 않도록 배터리 최적화 예외 설정이 권장됩니다.",
-                            fontSize = 11.sp,
-                            color = Color.DarkGray
-                        )
-
-                        if (!viewModel.isIgnoringBatteryOptimizations) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Button(
-                                onClick = { viewModel.requestIgnoreBatteryOptimization(context) },
-                                modifier = Modifier.fillMaxWidth().height(36.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100)),
-                                contentPadding = PaddingValues(0.dp)
-                            ) {
-                                Text("배터리 최적화 제외 설정", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                // Card 2: Auto Periodic Report (report) Card
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 14.dp),
+                        .padding(bottom = 12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF7EE)),
                     border = BorderStroke(1.dp, Color(0xFFA5D6A7))
                 ) {
@@ -386,12 +367,26 @@ fun MainScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "자동 모니터링 & 주기 보고 (report)",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF2E7D32)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { isReportCardExpanded = !isReportCardExpanded }
+                            ) {
+                                Text(
+                                    text = "자동 모니터링 & 주기 보고 (report)",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF2E7D32)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "(${viewModel.autoReportIntervalMinutes}분 | ${if (isReportCardExpanded) "▲ 접기" else "▼ 펼치기"})",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF388E3C)
+                                )
+                            }
+
                             Switch(
                                 checked = viewModel.isAutoReportEnabled,
                                 onCheckedChange = { viewModel.toggleAutoReport(context, it) },
@@ -402,72 +397,81 @@ fun MainScreen(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        if (!isReportCardExpanded) {
+                            Text(
+                                text = "최근 전송: ${viewModel.lastReportStatus}",
+                                fontSize = 11.sp,
+                                color = Color(0xFF1B5E20),
+                                modifier = Modifier.clickable { isReportCardExpanded = true }
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                        Text(
-                            text = "스캔 주기 선택:",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.DarkGray
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            listOf(1, 5, 10, 30).forEach { minutes ->
-                                val selected = viewModel.autoReportIntervalMinutes == minutes
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { viewModel.updateAutoReportInterval(context, minutes) },
-                                    label = { Text("${minutes}분", fontSize = 11.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = Color(0xFF2E7D32),
-                                        selectedLabelColor = Color.White
+                            Text(
+                                text = "스캔 주기 선택:",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.DarkGray
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf(1, 5, 10, 30).forEach { minutes ->
+                                    val selected = viewModel.autoReportIntervalMinutes == minutes
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { viewModel.updateAutoReportInterval(context, minutes) },
+                                        label = { Text("${minutes}분", fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = Color(0xFF2E7D32),
+                                            selectedLabelColor = Color.White
+                                        )
                                     )
-                                )
+                                }
                             }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Text(
+                                text = "보고 프롬프트:",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.DarkGray
+                            )
+                            OutlinedTextField(
+                                value = viewModel.reportPromptText,
+                                onValueChange = { viewModel.updateReportPromptText(context, it) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                                textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
+                                placeholder = { Text("Describe", color = Color.Gray) }
+                            )
+
+                            Text(
+                                text = "※ 보고 프롬프트가 비어 있으면 스캔을 진행하지 않습니다.",
+                                fontSize = 10.sp,
+                                color = Color.Gray,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            Text(
+                                text = "최근 전송: ${viewModel.lastReportStatus}",
+                                fontSize = 11.sp,
+                                color = Color(0xFF1B5E20),
+                                fontWeight = FontWeight.Bold
+                            )
                         }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Text(
-                            text = "보고 프롬프트:",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.DarkGray
-                        )
-                        OutlinedTextField(
-                            value = viewModel.reportPromptText,
-                            onValueChange = { viewModel.updateReportPromptText(context, it) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
-                            placeholder = { Text("Describe", color = Color.Gray) }
-                        )
-
-                        Text(
-                            text = "※ 보고 프롬프트가 비어 있으면 스캔을 진행하지 않습니다.",
-                            fontSize = 10.sp,
-                            color = Color.Gray,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Text(
-                            text = "최근 전송: ${viewModel.lastReportStatus}",
-                            fontSize = 11.sp,
-                            color = Color(0xFF1B5E20),
-                            fontWeight = FontWeight.Bold
-                        )
                     }
                 }
 
-                // Card 3: Multi-Rule Event Detection (event) Card
+                // [2] 이벤트: Multi-Rule Event Detection (event) Card (Collapsible)
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 16.dp),
+                        .padding(bottom = 12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
                     border = BorderStroke(1.dp, Color(0xFFFFCC80))
                 ) {
@@ -477,12 +481,26 @@ fun MainScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "이상 감지 스캔 (event)",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFE65100)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { isEventCardExpanded = !isEventCardExpanded }
+                            ) {
+                                Text(
+                                    text = "이상 감시 스캔 (event)",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFE65100)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "(규칙: ${viewModel.eventRules.count { it.isEnabled }}개 | ${if (isEventCardExpanded) "▲ 접기" else "▼ 펼치기"})",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFF57C00)
+                                )
+                            }
+
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Switch(
                                     checked = viewModel.isAutoEventEnabled,
@@ -499,339 +517,211 @@ fun MainScreen(
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     modifier = Modifier.height(32.dp)
                                 ) {
-                                    Text("+ 규칙 추가", fontSize = 11.sp, color = Color.White)
+                                    Text("+ 규칙", fontSize = 11.sp, color = Color.White)
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Text(
-                            text = "스캔 주기 선택:",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.DarkGray
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            listOf(1, 5, 10, 30).forEach { minutes ->
-                                val selected = viewModel.autoEventIntervalMinutes == minutes
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { viewModel.updateAutoEventInterval(context, minutes) },
-                                    label = { Text("${minutes}분", fontSize = 11.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = Color(0xFFE65100),
-                                        selectedLabelColor = Color.White
-                                    )
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Text(
-                            text = "※ VLM 답변에 'yes'가 포함된 경우에만 서버로 event를 전송합니다.",
-                            fontSize = 10.sp,
-                            color = Color(0xFFD84315),
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        if (viewModel.eventRules.isEmpty()) {
-                            Text("등록된 이벤트 감지 규칙이 없습니다.", fontSize = 12.sp, color = Color.Gray)
-                        } else {
-                            viewModel.eventRules.forEach { rule ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp)
-                                        .background(Color.White, RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val badgeColor = when (rule.severity) {
-                                        "critical" -> Color.Red
-                                        "warning" -> Color(0xFFF57C00)
-                                        else -> Color(0xFF1976D2)
-                                    }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .background(badgeColor, CircleShape)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        val descText = if (rule.description.isNotBlank()) " (${rule.description})" else ""
-                                        Text(
-                                            text = "[${rule.severity}] ${rule.eventCode}$descText",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.Black
-                                        )
-                                        Text(
-                                            text = rule.conditionPrompt,
-                                            fontSize = 11.sp,
-                                            color = Color.DarkGray,
-                                            maxLines = 1
-                                        )
-                                    }
-
-                                    Switch(
-                                        checked = rule.isEnabled,
-                                        onCheckedChange = { viewModel.toggleEventRule(context, rule.id) },
-                                        modifier = Modifier.size(36.dp)
-                                    )
-
-                                    Spacer(modifier = Modifier.width(8.dp))
-
-                                    IconButton(
-                                        onClick = { viewModel.deleteEventRule(context, rule.id) },
-                                        modifier = Modifier.size(24.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = "삭제",
-                                            tint = Color.Gray,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Text(
-                            text = "최근 스캔: ${viewModel.lastEventStatus}",
-                            fontSize = 11.sp,
-                            color = Color(0xFFE65100),
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // SMS Notification Section
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color.White, RoundedCornerShape(6.dp))
-                                .border(1.dp, Color(0xFFFFB74D), RoundedCornerShape(6.dp))
-                                .padding(10.dp)
-                        ) {
-                            Column {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "📱 비상 SMS 알림 발송",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFE65100)
-                                    )
-                                    Switch(
-                                        checked = viewModel.isSmsEnabled,
-                                        onCheckedChange = { enabled ->
-                                            if (enabled) {
-                                                val hasSmsPermission = ContextCompat.checkSelfPermission(
-                                                    context,
-                                                    Manifest.permission.SEND_SMS
-                                                ) == PackageManager.PERMISSION_GRANTED
-
-                                                if (hasSmsPermission) {
-                                                    viewModel.toggleSms(context, true)
-                                                } else {
-                                                    smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
-                                                }
-                                            } else {
-                                                viewModel.toggleSms(context, false)
-                                            }
-                                        },
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                }
-
-                                if (viewModel.isSmsEnabled) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = "수신 번호: ",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.DarkGray
-                                        )
-                                        OutlinedTextField(
-                                            value = viewModel.smsPhoneNumber,
-                                            onValueChange = { viewModel.updateSmsPhoneNumber(context, it) },
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 46.dp),
-                                            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
-                                            placeholder = { Text("01012345678 (선택)", fontSize = 11.sp, color = Color.Gray) }
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "※ 번호 입력은 선택사항입니다. 설정 시 비상 문자가 자동 발송됩니다.",
-                                        fontSize = 10.sp,
-                                        color = Color.Gray
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Card 4: Answer Section
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "답변:",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Black
-                    )
-
-                    if (viewModel.isVlmProcessing) {
-                        Text(
-                            text = "⏳ VLM 처리 중 (${viewModel.vlmStatusMessage})",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFD84315)
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                        .border(1.5.dp, if (viewModel.isVlmProcessing) Color(0xFFE65100) else Color.Gray)
-                        .background(Color.White)
-                        .padding(12.dp)
-                ) {
-                    val answerScroll = rememberScrollState()
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        if (viewModel.isVlmProcessing) {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp),
-                                color = Color(0xFFE65100)
+                        if (!isEventCardExpanded) {
+                            Text(
+                                text = "최근 스캔: ${viewModel.lastEventStatus}",
+                                fontSize = 11.sp,
+                                color = Color(0xFFE65100),
+                                modifier = Modifier.clickable { isEventCardExpanded = true }
                             )
-                        }
+                        } else {
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                        SelectionContainer {
+                            Text(
+                                text = "스캔 주기 선택:",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.DarkGray
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf(1, 5, 10, 30).forEach { minutes ->
+                                    val selected = viewModel.autoEventIntervalMinutes == minutes
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { viewModel.updateAutoEventInterval(context, minutes) },
+                                        label = { Text("${minutes}분", fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = Color(0xFFE65100),
+                                            selectedLabelColor = Color.White
+                                        )
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Text(
+                                text = "※ VLM 답변에 'yes'가 포함된 경우에만 서버로 event를 전송합니다.",
+                                fontSize = 10.sp,
+                                color = Color(0xFFD84315),
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            if (viewModel.eventRules.isEmpty()) {
+                                Text("등록된 이벤트 감지 규칙이 없습니다.", fontSize = 12.sp, color = Color.Gray)
+                            } else {
+                                viewModel.eventRules.forEach { rule ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                            .background(Color.White, RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val badgeColor = when (rule.severity) {
+                                            "critical" -> Color.Red
+                                            "warning" -> Color(0xFFF57C00)
+                                            else -> Color(0xFF1976D2)
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .background(badgeColor, CircleShape)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val descText = if (rule.description.isNotBlank()) " (${rule.description})" else ""
+                                            Text(
+                                                text = "[${rule.severity}] ${rule.eventCode}$descText",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.Black
+                                            )
+                                            Text(
+                                                text = rule.conditionPrompt,
+                                                fontSize = 11.sp,
+                                                color = Color.DarkGray,
+                                                maxLines = 1
+                                            )
+                                        }
+
+                                        Switch(
+                                            checked = rule.isEnabled,
+                                            onCheckedChange = { viewModel.toggleEventRule(context, rule.id) },
+                                            modifier = Modifier.size(36.dp)
+                                        )
+
+                                        Spacer(modifier = Modifier.width(8.dp))
+
+                                        IconButton(
+                                            onClick = { viewModel.deleteEventRule(context, rule.id) },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "삭제",
+                                                tint = Color.Gray,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Text(
+                                text = "최근 스캔: ${viewModel.lastEventStatus}",
+                                fontSize = 11.sp,
+                                color = Color(0xFFE65100),
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // SMS Notification Section
                             Box(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(answerScroll)
+                                    .fillMaxWidth()
+                                    .background(Color.White, RoundedCornerShape(6.dp))
+                                    .border(1.dp, Color(0xFFFFB74D), RoundedCornerShape(6.dp))
+                                    .padding(10.dp)
                             ) {
-                                if (viewModel.answerText.isEmpty()) {
-                                    Text(
-                                        text = "LLM 응답 또는 서버 질의 응답이 여기에 표시됩니다.",
-                                        color = Color.LightGray,
-                                        fontSize = 15.sp
-                                    )
-                                } else {
-                                    Text(
-                                        text = viewModel.answerText,
-                                        color = if (viewModel.answerText.startsWith("오류")) Color.Red else Color.Black,
-                                        fontSize = 16.sp,
-                                        fontWeight = if (viewModel.isLoading) FontWeight.Bold else FontWeight.Normal
-                                    )
+                                Column {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "📱 비상 SMS 알림 발송",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFE65100)
+                                        )
+                                        Switch(
+                                            checked = viewModel.isSmsEnabled,
+                                            onCheckedChange = { enabled ->
+                                                if (enabled) {
+                                                    val hasSmsPermission = ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        Manifest.permission.SEND_SMS
+                                                    ) == PackageManager.PERMISSION_GRANTED
+
+                                                    if (hasSmsPermission) {
+                                                        viewModel.toggleSms(context, true)
+                                                    } else {
+                                                        smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                                                    }
+                                                } else {
+                                                    viewModel.toggleSms(context, false)
+                                                }
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                    }
+
+                                    if (viewModel.isSmsEnabled) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "수신 번호: ",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.DarkGray
+                                            )
+                                            OutlinedTextField(
+                                                value = viewModel.smsPhoneNumber,
+                                                onValueChange = { viewModel.updateSmsPhoneNumber(context, it) },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 46.dp),
+                                                textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
+                                                placeholder = { Text("01012345678 (선택)", fontSize = 11.sp, color = Color.Gray) }
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "※ 번호 입력은 선택사항입니다. 설정 시 비상 문자가 자동 발송됩니다.",
+                                            fontSize = 10.sp,
+                                            color = Color.Gray
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Card 5: Real-time Terminal Log Section
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "서버 통신 로그:",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Black
-                    )
-                    TextButton(
-                        onClick = { viewModel.clearWsLogs() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text("로그 지우기", fontSize = 12.sp, color = Color.Gray)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                        .border(1.5.dp, Color.DarkGray, RoundedCornerShape(4.dp))
-                        .background(Color(0xFF1E1E1E))
-                        .padding(10.dp)
-                ) {
-                    val logScrollState = rememberScrollState()
-
-                    LaunchedEffect(viewModel.wsLogs.size) {
-                        if (viewModel.wsLogs.isNotEmpty()) {
-                            logScrollState.animateScrollTo(logScrollState.maxValue)
-                        }
-                    }
-
-                    SelectionContainer {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(logScrollState)
-                        ) {
-                            if (viewModel.wsLogs.isEmpty()) {
-                                Text(
-                                    text = "실시간 서버 메시지가 여기에 표시됩니다.",
-                                    color = Color.Gray,
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            } else {
-                                Text(
-                                    text = viewModel.wsLogs.joinToString("\n"),
-                                    color = Color(0xFF4CAF50),
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    lineHeight = 16.sp
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                // Card 6: Query Section
+                // [3] 질의: Query Section
                 Text(
                     text = "질의:",
                     fontSize = 18.sp,
@@ -960,7 +850,7 @@ fun MainScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Row(
                     modifier = Modifier
@@ -1011,6 +901,143 @@ fun MainScreen(
                             maxLines = 1,
                             softWrap = false
                         )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // [4] 응답: Answer Section
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "답변:",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Black
+                    )
+
+                    if (viewModel.isVlmProcessing) {
+                        Text(
+                            text = "⏳ VLM 처리 중 (${viewModel.vlmStatusMessage})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFD84315)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .border(1.5.dp, if (viewModel.isVlmProcessing) Color(0xFFE65100) else Color.Gray)
+                        .background(Color.White)
+                        .padding(12.dp)
+                ) {
+                    val answerScroll = rememberScrollState()
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (viewModel.isVlmProcessing) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                                color = Color(0xFFE65100)
+                            )
+                        }
+
+                        SelectionContainer {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(answerScroll)
+                            ) {
+                                if (viewModel.answerText.isEmpty()) {
+                                    Text(
+                                        text = "LLM 응답 또는 서버 질의 응답이 여기에 표시됩니다.",
+                                        color = Color.LightGray,
+                                        fontSize = 15.sp
+                                    )
+                                } else {
+                                    Text(
+                                        text = viewModel.answerText,
+                                        color = if (viewModel.answerText.startsWith("오류")) Color.Red else Color.Black,
+                                        fontSize = 16.sp,
+                                        fontWeight = if (viewModel.isLoading) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // [5] 로그: Real-time Terminal Log Section
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "서버 통신 로그:",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Black
+                    )
+                    TextButton(
+                        onClick = { viewModel.clearWsLogs() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("로그 지우기", fontSize = 12.sp, color = Color.Gray)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .border(1.5.dp, Color.DarkGray, RoundedCornerShape(4.dp))
+                        .background(Color(0xFF1E1E1E))
+                        .padding(10.dp)
+                ) {
+                    val logScrollState = rememberScrollState()
+
+                    LaunchedEffect(viewModel.wsLogs.size) {
+                        if (viewModel.wsLogs.isNotEmpty()) {
+                            logScrollState.animateScrollTo(logScrollState.maxValue)
+                        }
+                    }
+
+                    SelectionContainer {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(logScrollState)
+                        ) {
+                            if (viewModel.wsLogs.isEmpty()) {
+                                Text(
+                                    text = "실시간 서버 메시지가 여기에 표시됩니다.",
+                                    color = Color.Gray,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            } else {
+                                Text(
+                                    text = viewModel.wsLogs.joinToString("\n"),
+                                    color = Color(0xFF4CAF50),
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                        }
                     }
                 }
             }
