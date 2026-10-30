@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 현장눈 지능형 상황분석</title>
-<link rel="stylesheet" href="/static/styles.css?v=20261030-monitor6">
+<link rel="stylesheet" href="/static/styles.css?v=20261030-intro-large">
 </head>
 <body>
 <aside id="alarm-banner" hidden>
@@ -13,7 +13,7 @@
 </aside>
 
 <header id="topbar">
-  <h1>AI 현장눈 지능형 상황분석</h1>
+  <h1><span class="brand-ai">AI</span> <span class="brand-name">현장눈</span> <span class="brand-descriptor">지능형 상황분석</span></h1>
   <span id="online-count" class="chip">-</span>
   <button id="alarm-btn" type="button" title="미처리 알림" class="chip" hidden></button>
   <span id="poll-info" class="muted"></span>
@@ -36,18 +36,25 @@
         <h2>알람 현황</h2>
         <button id="alert-clear" type="button">모두 해제</button>
       </div>
+      <p class="panel-description">미해제 warning · critical 이벤트</p>
       <div id="alert-list" class="alert-list"></div>
-      <p id="alert-empty" class="muted">활성 알람 없음 (warning/critical 이벤트가 여기 고정 표시됩니다)</p>
+      <p id="alert-empty" class="muted">현재 활성 알람이 없습니다</p>
     </div>
   </section>
   <section class="card" id="agent-card" aria-labelledby="agent-heading">
     <div class="agent-head">
-      <h2 id="agent-heading">현장눈과 대화</h2>
+      <div><div class="section-kicker">AI WORKSPACE</div><h2 id="agent-heading">AI 현장눈과 대화</h2></div>
       <button id="agent-clear" type="button">대화 지우기</button>
     </div>
-    <p class="muted" id="agent-policy">최근 10개 질문을 이 페이지에서만 표시합니다. 감시의 “방금 만든/그 감시”는 이 대화에서만 참조합니다. 새로고침·대화 지우기·로그아웃 시 참조가 초기화됩니다. 기록·현재 상황 질문은 장치와 기간을 적어 주세요.</p>
+    <p class="agent-subtitle">텍스트 기반 현장 관찰과 Agent 분석</p>
+    <details class="agent-policy-details"><summary>대화 보관·참조 안내</summary><p class="muted" id="agent-policy">최근 10개 질문을 이 페이지에서만 표시합니다. 감시의 “방금 만든/그 감시”는 이 대화에서만 참조합니다. 새로고침·대화 지우기·로그아웃 시 참조가 초기화됩니다. 기록·현재 상황 질문은 장치와 기간을 적어 주세요.</p></details>
     <div id="agent-messages" role="log" aria-label="상황 분석 대화" aria-live="polite" tabindex="0">
-      <p id="agent-empty" class="muted">과거 기록, 현재 현장, 과거와 현재의 차이를 질문하세요.</p>
+      <div id="agent-empty">
+        <a href="/static/agent-intro.webp?v=3" target="_blank" rel="noopener" aria-label="AI 현장눈 구성 안내 이미지 크게 보기 (새 탭)" title="클릭하면 안내 이미지를 크게 볼 수 있습니다">
+          <img src="/static/agent-intro.webp?v=3" width="2400" height="1792" decoding="async"
+            alt="AI 현장눈 구성 안내: 스마트폰의 카메라와 기기 내부 VLM이 현장을 분석하고, 결과 텍스트를 서버로 전달합니다. 서버 AI와 관리자 웹에서 지능형 상황분석을 제공합니다.">
+        </a>
+      </div>
     </div>
     <div class="agent-examples" aria-label="예시 질문">
       <button type="button" data-agent-question="1번 현장의 현재 상황을 확인해 줘.">현재 1번 현장</button>
@@ -135,16 +142,22 @@
   </section>
   </details>
   <section class="card timeline-card">
+    <div class="section-kicker">OBSERVATION LOG</div>
     <h2>보고·이벤트 타임라인</h2>
+    <p class="panel-description">서버에 수신된 텍스트 관찰 기록</p>
+    <div class="timeline-scroll" tabindex="0" aria-label="보고·이벤트 기록">
     <table>
       <thead><tr><th>시간</th><th>장치</th><th>종류</th><th>내용</th></tr></thead>
       <tbody id="report-rows"></tbody>
     </table>
-    <p id="report-empty" hidden>표시할 보고가 없습니다.</p>
+    <p id="report-empty" class="muted" hidden>표시할 보고·이벤트 기록이 없습니다.</p>
+    </div>
+    <div class="timeline-actions">
+      <button id="more-btn" type="button" hidden>이전 기록 더 보기</button>
+    </div>
   </section>
   <section class="bottombar">
     <button id="refresh-btn" type="button">새로고침</button>
-    <button id="more-btn" type="button" hidden>이전 기록 더 보기</button>
     <button id="delete-btn" class="danger" type="button">모든 기록 삭제</button>
   </section>
   <p id="global-error" class="error" role="alert"></p>
@@ -180,6 +193,6 @@
     <button id="delete-confirm-btn" class="danger" type="button" disabled>모두 삭제</button>
   </div>
 </dialog>
-<script src="/static/app.js?v=20261030-monitor6"></script>
+<script src="/static/app.js?v=20261030-compact-devices"></script>
 </body>
 </html>

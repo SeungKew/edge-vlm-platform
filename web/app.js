@@ -138,6 +138,8 @@ function dismissAlert(key) {
 function clearAlerts() { activeAlerts = []; saveAlerts(); renderAlertPanel(); }
 function renderAlertPanel() {
   const ls = $("alert-list");
+  $("alert-panel").dataset.severity = activeAlerts.some(a => a.severity === "critical") ? "critical"
+    : activeAlerts.some(a => a.severity === "warning") ? "warning" : "neutral";
   ls.innerHTML = "";
   for (const a of activeAlerts) {
     const row = document.createElement("div");
@@ -147,7 +149,12 @@ function renderAlertPanel() {
     lab.textContent = `[${a.severity.toUpperCase()}] ${a.device_id} · ${a.event_code}`;
     const tm = document.createElement("span"); tm.className = "muted"; tm.textContent = a.received_at ? fmtDT(a.received_at) : "-";
     head.append(lab, tm);
-    const body = document.createElement("div"); body.className = "snippet"; body.textContent = a.text;
+    const body = document.createElement("details"); body.className = "alert-content";
+    const summary = document.createElement("summary"); summary.textContent = "알람 내용 펼치기";
+    const preview = document.createElement("span"); preview.className = "alert-preview"; preview.textContent = a.text;
+    const full = document.createElement("p"); full.className = "alert-full"; full.textContent = a.text;
+    summary.appendChild(preview);
+    body.append(summary, full);
     const x = document.createElement("button"); x.className = "xbtn"; x.type = "button"; x.textContent = "✕";
     x.title = "이 알람 해제";
     x.addEventListener("click", () => dismissAlert(a._key));
@@ -160,7 +167,7 @@ function renderAlertPanel() {
   $("alarm-btn").textContent = `🔔 ${n}`;
 }
 $("alarm-btn").addEventListener("click", () => {
-  $("alert-panel").scrollIntoView({ behavior: "smooth" });
+  $("alert-panel").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
 });
 $("alert-clear").addEventListener("click", clearAlerts);
 $("alarm-dismiss").addEventListener("click", () => { $("alarm-banner").hidden = true; });
@@ -184,38 +191,41 @@ function renderDevices() {
     if (d.connection_state === "online") online += 1;
     const c = document.createElement("div");
     c.className = `dev-card ${d.connection_state}`;
+    c.tabIndex = 0;
+    c.setAttribute("role", "button");
+    c.setAttribute("aria-haspopup", "dialog");
+    c.setAttribute("aria-label", `${d.device_id} 장치 상태 및 최근 분석 상세 보기`);
+    c.addEventListener("click", () => openDeviceDetail(d));
+    c.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openDeviceDetail(d); }
+    });
     const head = document.createElement("div"); head.className = "dev-head";
     const dot = document.createElement("span");
     dot.className = d.connection_state === "online" ? "dot online" : "dot offline";
     const name = document.createElement("strong"); name.textContent = d.device_id;
+    name.title = d.device_id;
     const st = document.createElement("span"); st.textContent = d.connection_state;
     head.append(dot, name, st);
     c.appendChild(head);
     const meta = document.createElement("div"); meta.className = "muted";
-    meta.textContent = `마지막 수신 ${rel(d.last_seen_at).replace(/ 전$/, " 경과")} · 앱 ${d.app_version || "-"}`;
-    c.appendChild(meta);
+    meta.textContent = `마지막 수신 ${rel(d.last_seen_at).replace(/ 전$/, " 경과")}`;
+    meta.title = d.last_seen_at ? fmtDT(d.last_seen_at) : "수신 시각 미확인";
     const chips = document.createElement("div"); chips.className = "chips";
     const s = d.status;
     const pair = (label, v) => { const sp = document.createElement("span"); sp.className = "chip"; sp.textContent = `${label} ${v}`; return sp; };
-    if (s) {
-      chips.append(
-        pair("배터리", s.battery_percent == null ? "-" : `${s.battery_percent}%`),
-        pair("카메라", s.camera_state || "-"),
-        pair("VLM", s.vlm_state || "-"),
-        pair("상태 갱신", rel(s.received_at).replace(/ 전$/, " 경과")),
-      );
-    } else { chips.append(pair("상태", "미수신")); }
-    c.appendChild(chips);
+    chips.append(
+      pair("배터리", s?.battery_percent == null ? "-" : `${s.battery_percent}%`),
+      pair("카메라", s?.camera_state || "-"),
+      pair("VLM", s?.vlm_state || "-"),
+    );
+    c.append(chips, meta);
     const last = latestByDev.get(d.device_id);
     const snip = document.createElement("div"); snip.className = "snippet";
     if (last) {
-      const preview = document.createElement("button");
-      preview.type = "button";
+      const preview = document.createElement("span");
       preview.className = "snippet-preview";
       preview.textContent = `${last.type === "event" ? "⚠" : "•"} ${reportText(last)}`;
-      preview.title = "클릭하면 전체 내용을 볼 수 있습니다";
-      preview.setAttribute("aria-label", `${d.device_id} 최근 보고·이벤트 상세 보기`);
-      preview.addEventListener("click", () => openDetail(last));
+      preview.title = "장치 카드를 클릭하면 전체 내용을 볼 수 있습니다";
       snip.appendChild(preview);
     } else { snip.textContent = "최근 보고 없음"; }
     c.appendChild(snip);
@@ -266,6 +276,10 @@ function makeRow(rep) {
   tr.className = "report-row";
   tr.style.cursor = "pointer";
   tr.title = "클릭하면 상세를 볼 수 있습니다";
+  tr.tabIndex = 0;
+  tr.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openDetail(rep); }
+  });
   tr.addEventListener("click", () => openDetail(rep));
   return tr;
 }
@@ -359,6 +373,37 @@ function openDetail(r) {
   det.append(sum, pre);
   body.appendChild(det);
   $("detail-dialog").showModal();
+}
+
+function openDeviceDetail(device) {
+  const last = latestByDev.get(device.device_id);
+  openDetail(last || { type: "device", device_id: device.device_id, payload: {} });
+  $("detail-title").textContent = `장치 상세 · ${device.device_id}`;
+  const body = $("detail-body");
+  if (!last) { body.replaceChildren(); $("detail-meta").textContent = "최근 수신된 보고·이벤트가 없습니다."; }
+  const section = document.createElement("section");
+  const heading = document.createElement("h3"); heading.textContent = "장치 상태";
+  const fields = document.createElement("dl"); fields.className = "kvs";
+  const status = device.status || {};
+  for (const [label, value] of [
+    ["장치 ID", device.device_id], ["이름", device.name], ["연결 상태", device.connection_state],
+    ["배터리", status.battery_percent == null ? "-" : `${status.battery_percent}%`],
+    ["카메라", status.camera_state], ["VLM", status.vlm_state],
+    ["마지막 수신", device.last_seen_at], ["상태 갱신", status.received_at], ["앱 버전", device.app_version],
+  ]) {
+    const term = document.createElement("dt"); term.textContent = label;
+    const description = document.createElement("dd"); description.textContent = value ?? "-";
+    fields.append(term, description);
+  }
+  const raw = document.createElement("details");
+  const summary = document.createElement("summary"); summary.textContent = "장치 원본 JSON 보기";
+  const pre = document.createElement("pre"); pre.textContent = JSON.stringify(device, null, 2);
+  raw.append(summary, pre); section.append(heading, fields, raw);
+  if (last) {
+    const observation = document.createElement("h3"); observation.textContent = "최근 관찰 원문";
+    section.appendChild(observation);
+  }
+  body.prepend(section);
 }
 
 /* query flow (unchanged contract; markdown answer) */

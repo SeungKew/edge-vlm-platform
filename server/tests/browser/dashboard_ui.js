@@ -1,0 +1,101 @@
+/* Uses the Agent synthetic transport. No real server, device, DB or LLM. */
+(async () => {
+  const failures = [], passes = [];
+  const check = (name, value) => (value ? passes : failures).push(name);
+  const wait = async condition => {
+    for (let n = 0; n < 150; n++) {
+      if (condition()) return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error("condition timed out");
+  };
+  const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const fits = () => document.documentElement.scrollWidth <= innerWidth;
+  const event = (id, severity) => ({ id, type: "event", device_id: "phone001", message_id: "event-" + id,
+    received_at: new Date().toISOString(), payload: { severity, event_code: "PERSON_DETECTED",
+      text: '<img src=x onerror="window.unsafe=true"> ' + "통로에서 움직임이 관찰되었습니다. ".repeat(40) } });
+  try {
+    await wait(() => $("online-count").textContent.includes("1/1"));
+    await frame();
+    check("empty alarms and monitor state", !$("alert-empty").hidden && !$("monitor-job-empty").hidden);
+    check("initial layout fits", fits());
+    if (innerWidth > 1100) {
+      const ai = $("agent-card").getBoundingClientRect(), alarm = $("alert-panel").getBoundingClientRect();
+      check("desktop AI is central", ai.left > $("devices-card").getBoundingClientRect().left && ai.right <= alarm.left);
+      check("desktop AI emphasis", ai.width >= $("devices-card").getBoundingClientRect().width * 1.5);
+      check("all primary panels in first viewport", ["devices-card", "alert-panel", "agent-card", "monitor-panel"].every(id => $(id).getBoundingClientRect().top < innerHeight) && document.querySelector(".timeline-card").getBoundingClientRect().top < innerHeight);
+    } else if (innerWidth <= 768) {
+      check("mobile alarm then AI", $("alert-panel").getBoundingClientRect().top < $("agent-card").getBoundingClientRect().top && $("agent-card").getBoundingClientRect().top < $("devices-card").getBoundingClientRect().top);
+    }
+    devicesCache = [
+      { device_id: "phone001", name: "1번 현장", app_version: "test-full-version", connection_state: "online", last_seen_at: new Date().toISOString(), status: { battery_percent: 71, camera_state: "ready", vlm_state: "idle", received_at: new Date().toISOString() } },
+      { device_id: "field_" + "x".repeat(58), connection_state: "offline", status: null }
+    ];
+    latestByDev.set("phone001", event(90, "info"));
+    renderDevices(); await frame();
+    check("mixed connection count", $("online-count").textContent === "ONLINE 1/2");
+    check("device telemetry retained", $("device-grid").textContent.includes("71%") && $("device-grid").textContent.includes("ready"));
+    if (innerWidth > 1100) {
+      const panel = $("devices-card"), bounds = panel.getBoundingClientRect();
+      check("two device cards visible without scrolling", panel.scrollHeight <= panel.clientHeight + 1 && [...$("device-grid").children].every(card => card.getBoundingClientRect().bottom <= bounds.bottom && card.getBoundingClientRect().bottom < innerHeight));
+    }
+    const card = $("device-grid").firstElementChild;
+    card.click();
+    check("device click opens full status and observation", $("detail-dialog").open && $("detail-body").textContent.includes("test-full-version") && $("detail-body").textContent.includes(event(90, "info").payload.text));
+    check("device dialog escapes observation", !$("detail-body").querySelector("img"));
+    if ($("detail-dialog").open) $("detail-dialog").close();
+    card.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    check("device keyboard detail", $("detail-dialog").open);
+    if ($("detail-dialog").open) $("detail-dialog").close();
+    $("device-grid").lastElementChild.click();
+    check("device without report opens detail", $("detail-dialog").open && $("detail-body").textContent.includes(devicesCache[1].device_id));
+    if ($("detail-dialog").open) $("detail-dialog").close();
+    devicesCache.forEach(d => d.connection_state = "offline"); renderDevices();
+    check("all offline count", $("online-count").textContent === "ONLINE 0/2");
+    clearAlerts();
+    addAlert(event(1, "warning"), false);
+    check("warning severity presentation", $("alert-panel").dataset.severity === "warning" && $("alert-empty").hidden);
+    check("collapsed alarm shows text preview", $("alert-list").querySelector(".alert-preview").getBoundingClientRect().height > 0);
+    addAlert(event(2, "critical"), false); raiseAlarm(event(2, "critical"));
+    check("critical severity and banner", $("alert-panel").dataset.severity === "critical" && !$("alarm-banner").hidden);
+    check("alarm text safely rendered", !$("alert-list").querySelector("img") && !window.unsafe);
+    const details = $("alert-list").querySelector("details");
+    details.querySelector("summary").click();
+    check("full alarm accessible", details.open && getComputedStyle(details.querySelector(".alert-full")).display !== "none" && details.querySelector(".alert-full").textContent === event(2, "critical").payload.text);
+    details.querySelector("summary").click();
+    check("alarm collapse", !details.open);
+    $("alert-list").querySelector(".xbtn").click();
+    check("dismiss retains remaining severity", activeAlerts.length === 1 && $("alert-panel").dataset.severity === "warning");
+    $("alert-clear").click(); $("alarm-dismiss").click();
+    check("clear restores neutral state", !$("alert-empty").hidden && $("alert-panel").dataset.severity === "neutral");
+    __mock.reports = Array.from({ length: 25 }, (_, n) => n === 0 ? event(100, "info") : {
+      id: 100 - n, type: "report", device_id: "field_" + "x".repeat(58), message_id: "report-" + n,
+      received_at: new Date(Date.now() - n * 1000).toISOString(), payload: { text: "긴현장관찰".repeat(80) }
+    });
+    await pollTimeline(); await frame();
+    check("timeline preserves records", $("report-rows").children.length === 25);
+    check("timeline keyboard detail", (() => {
+      $("report-rows").firstChild.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      return $("detail-dialog").open && $("detail-body").textContent.includes("통로");
+    })());
+    $("detail-dialog").close();
+    check("info event does not activate alarm", activeAlerts.length === 0 && $("alarm-banner").hidden);
+    $("agent-prompt").value = "현장의 현재 상황을 확인해 줘"; $("agent-form").requestSubmit();
+    await wait(() => __mock.agents.length === 1);
+    check("submission and loading", $("agent-send").disabled && $("agent-messages").getAttribute("aria-busy") === "true");
+    const item = __mock.agents.at(-1);
+    for (const data of [{ type: "delta", text: "## 관찰 결과\n- 통로 움직임 의심\n- 추가 현장 확인이 필요합니다.\n<img src=x onerror=alert(1)>" }, { type: "done", sources: [] }]) {
+      item.controller.enqueue(new TextEncoder().encode("data: " + JSON.stringify(data) + "\n\n"));
+    }
+    item.controller.close(); await wait(() => !$("agent-send").disabled);
+    check("answer safely rendered", $("agent-messages").textContent.includes("통로 움직임") && !$("agent-messages").querySelector(".agent-exchange img"));
+    check("long data fits viewport", fits());
+    $("legacy-tools").open = true; await frame();
+    check("auxiliary controls accessible", $("analysis-prompt").getBoundingClientRect().width > 0 && $("prompt").getBoundingClientRect().width > 0 && fits());
+    $("legacy-tools").open = false;
+    await document.fonts.ready;
+    check("no runtime errors", !window.__uiError);
+    window.scrollTo(0, 0);
+  } catch (error) { failures.push(error.message); }
+  window.__uiResult = { passed: passes.length, failures };
+})();

@@ -71,8 +71,12 @@ window.fetch = async (url, options = {}) => {
     if (!$("agent-form")) throw new Error("Agent UI is required for behavior checks");
     await wait(() => $("device-grid").children.length === 1);
     check("장치와 알림 영역 유지", !!$("alert-panel") && $("online-count").textContent.includes("1/1"));
-    check("장치가 대화보다 위에 배치", $("devices-card").getBoundingClientRect().top < $("agent-card").getBoundingClientRect().top);
+    check("장치와 대화에 접근 가능", $("devices-card").getBoundingClientRect().width > 0 && $("agent-card").getBoundingClientRect().width > 0);
     check("초기 대화는 비어 있음", !document.querySelector(".agent-exchange") && !$("agent-empty").hidden);
+    const intro = $("agent-empty").querySelector("img");
+    await intro.decode();
+    check("안내 이미지 로딩 및 원본 크기", intro.naturalWidth === 2400 && intro.naturalHeight === 1792);
+    check("기존 아이콘 대신 이미지 표시", !$("agent-empty").querySelector(".empty-symbol") && intro.getBoundingClientRect().width > 0);
     check("보조 기능 기본 접힘", !$("legacy-tools").open);
     const beforeExamples = __mock.agents.length;
     for (const button of document.querySelectorAll("[data-agent-question]")) {
@@ -85,6 +89,7 @@ window.fetch = async (url, options = {}) => {
     check("대화·요청 UUID 전달", /^[0-9a-f-]{36}$/.test(first.body.conversation_id) && /^[0-9a-f-]{36}$/.test(first.body.turn_id));
     $("agent-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     check("중복 요청 방지", __mock.agents.length === 1 && $("agent-send").disabled);
+    check("대화 시작 시 안내 이미지 숨김", $("agent-empty").hidden);
     emit(first, { type: "status", text: "기록과 장치 정보를 조회하고 있습니다…" });
     await wait(() => $("agent-status").textContent.includes("기록 조회"));
     check("진행 상태 표시", last().textContent.includes("기록 조회"));
@@ -137,6 +142,7 @@ window.fetch = async (url, options = {}) => {
     check("늦은 응답이 새 질문을 덮지 않음", last().textContent.includes("새 질문의 정상 답변") && !$("agent-status").textContent.includes("OLD ERROR"));
     $("agent-clear").click();
     check("대화 지우기", !document.querySelector(".agent-exchange") && !$("agent-empty").hidden && document.activeElement === $("agent-prompt"));
+    check("지우기 후 안내 이미지 복원", intro.getBoundingClientRect().height > 0);
     __mock.mode = "defer";
     const old = await send("늦은 인증 오류"); $("agent-clear").click();
     __mock.mode = "stream";

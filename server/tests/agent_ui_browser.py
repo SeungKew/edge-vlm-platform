@@ -21,7 +21,7 @@ import websockets
 ROOT = Path(__file__).resolve().parents[2]
 
 
-async def run_checks(debug_url: str, monitor: bool = False) -> None:
+async def run_checks(debug_url: str, monitor: bool = False, dashboard: bool = False) -> None:
     async with websockets.connect(debug_url, max_size=12_000_000) as socket:
         next_id = 0
 
@@ -41,19 +41,28 @@ async def run_checks(debug_url: str, monitor: bool = False) -> None:
         css = (ROOT / "web/styles.css").read_text()
         app = (ROOT / "web/app.js").read_text()
         harness = (ROOT / "server/tests/browser" / ("monitor_ui.js" if monitor else "agent_ui.js")).read_text()
-        artifact = "monitor" if monitor else "agent"
+        if dashboard:
+            prelude = harness.split("// BROWSER_CHECKS\n", 1)[0]
+            harness = prelude + "// BROWSER_CHECKS\n" + (ROOT / "server/tests/browser/dashboard_ui.js").read_text()
+        artifact = "dashboard" if dashboard else "monitor" if monitor else "agent"
         import re
 
         html = re.sub(r'<link rel="stylesheet"[^>]+>', "<style>" + css + "</style>", html)
         html = re.sub(r'<script src="/static/app.js[^>]*></script>', lambda _: "<script>" + app + "</script>", html)
+        # data: pages have no local origin; embed the same production asset for rendering.
+        intro = "data:image/webp;base64," + base64.b64encode((ROOT / "web/agent-intro.webp").read_bytes()).decode()
+        html = re.sub(r'src="/static/agent-intro\.webp(?:\?[^"\s]*)?"', lambda _: 'src="' + intro + '"', html)
         # Prelude mocks storage/network before app bootstrap; tests run after app.
         prelude, checks = harness.split("// BROWSER_CHECKS\n", 1)
         html = html.replace("<body>", "<body><script>" + prelude + "</script>", 1)
         html = html.replace("</body>", "<script>" + checks + "</script></body>")
-        url = "data:text/html;base64," + base64.b64encode(html.encode()).decode()
-        for width, height in [(1280, 1000), (390, 844)]:
+        sizes = [(1366, 768), (1920, 1080), (1024, 900), (768, 1024), (390, 844)] if dashboard else [(1280, 1000), (390, 844)]
+        for width, height in sizes:
             await command("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
-            await command("Page.navigate", {"url": url})
+            # Avoid Chromium's data-URL size limit when the real image is embedded.
+            await command("Page.navigate", {"url": "about:blank"})
+            tree = await command("Page.getFrameTree")
+            await command("Page.setDocumentContent", {"frameId": tree["frameTree"]["frame"]["id"], "html": html})
             deadline = time.monotonic() + 30
             report = None
             while time.monotonic() < deadline:
@@ -74,12 +83,25 @@ async def run_checks(debug_url: str, monitor: bool = False) -> None:
             print(json.dumps({"width": width, **report}, ensure_ascii=False), flush=True)
             if report["failures"]:
                 raise AssertionError(report["failures"])
+            if dashboard:
+                await command("Runtime.evaluate", {"expression": "resetAgent(); window.scrollTo(0,0)"})
+                intro_image = await command("Page.captureScreenshot", {"format": "png"})
+                Path(f"/tmp/edge-vlm-dashboard-intro-{width}.png").write_bytes(base64.b64decode(intro_image["data"]))
+                for severity in ("warning", "critical"):
+                    await command("Runtime.evaluate", {"expression":
+                        "clearAlerts(); addAlert({device_id:'phone001',message_id:'preview',received_at:new Date().toISOString(),"
+                        "payload:{event_code:'PERSON_DETECTED',severity:" + json.dumps(severity) + ","
+                        "text:'합성 검증: 통로에서 움직임이 관찰되었습니다. 현장 확인이 필요합니다.'}},false);"
+                        "document.getElementById('alert-panel').scrollIntoView({block:'start'}); window.scrollBy(0,-document.getElementById('topbar').offsetHeight-12)"})
+                    state_image = await command("Page.captureScreenshot", {"format": "png"})
+                    Path(f"/tmp/edge-vlm-dashboard-{severity}-{width}.png").write_bytes(base64.b64decode(state_image["data"]))
 
 
 def main() -> None:
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--monitor", action="store_true", help="Run J5 monitoring UI cases")
+    parser.add_argument("--dashboard", action="store_true", help="Run text dashboard layout and interaction cases")
     arguments = parser.parse_args()
     cached = sorted((Path.home() / ".cache/ms-playwright").glob("chromium_headless_shell-*/chrome-linux/headless_shell"))
     cached += sorted((Path.home() / ".cache/ms-playwright").glob("chromium_headless_shell-*/chrome-headless-shell-linux64/headless_shell"))
@@ -112,7 +134,7 @@ def main() -> None:
                         time.sleep(0.1)
                 if not pages:
                     raise RuntimeError("Chromium debug endpoint did not start: " + log_path.read_text()[-2000:])
-                asyncio.run(run_checks(next(page["webSocketDebuggerUrl"] for page in pages if page["type"] == "page"), arguments.monitor))
+                asyncio.run(run_checks(next(page["webSocketDebuggerUrl"] for page in pages if page["type"] == "page"), arguments.monitor, arguments.dashboard))
             finally:
                 try:
                     process.terminate()

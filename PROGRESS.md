@@ -1,5 +1,57 @@
 # 진행 기록
 
+## 2026-10-30 — 가운데 안내 이미지 시각적 확대
+
+- 사용자 요청 WEB-001에 따라 빈 대화일 때만 CSS :has로 대화 영역의 높이 제한을 풀고 패딩을16→6px로 줄였다. 안내 이미지는 가로폭을 활용하며 최대높이 min(56vh,600px), contain/원본 비율을 유지한다. 기존 낮은 데스크톱/모바일의 작은 이미지 높이 제한은 제거했다. 1366에서는 이전 대비 약2배 크기로 표시되며 질문 입력은 이미지 아래에서 페이지 스크롤로 접근한다. 대화 시작 후에는 기존 대화 높이 제한으로 돌아간다. 배경 합성·원본/확대 링크·JS/백엔드는 그대로다. CSS 캐시 intro-large.
+- 합성 Chromium 대시보드5개 해상도29/29/25/26/26건(135), Agent1280/390 각49건(98) 통과. 1366/390 빈 안내 캡처를 직접 확인해 확대·비율/잘림 없음을 검토했다. git diff --check 통과. Python/운영 환경 검증 not run (CSS 변경).
+
+## 2026-10-30 — 안내 이미지 배경을 투명처럼 표시
+
+- 사용자 요청 WEB-001에 따라 원본/WebP는 수정하지 않고 `web/styles.css`의 안내 이미지에 brightness(1.06)/contrast(1.1) 및 mix-blend-mode:multiply를 적용했다. 밝은 배경을 패널 바탕에 합성해 사각 경계를 없애고 도식/문자는 유지했다. 대화 영역 isolation으로 합성 범위를 제한했다. HTML의 CSS 캐시 버전 intro-blend. 실제 알파 채널을 생성한 것이 아니므로 새 탭 원본은 기존 배경을 유지한다. JS/백엔드 변경 없음.
+- 합성 Chromium `.venv/bin/python server/tests/agent_ui_browser.py --dashboard` 1366/1920/1024/768/390 폭에서29/29/25/26/26건(135) 통과. 1366/390 빈 안내 캡처를 직접 검토해 배경 사각 경계 제거와 글자/도식을 확인했다. git diff --check 통과. JS 변경 없음, Python/실제 운영 검증 not run (CSS 표현 변경).
+
+## 2026-10-30 — 사용자 갱신 원본 이미지 재반영
+
+- 사용자가 덮어쓴 `docs/design/Gemini_Generated_main_image2.png`를 직접 확인하고 `web/agent-intro.webp`를 다시 무손실 인코딩했다(WEB-001). 2400×1792 원본 해상도를 유지하며 PNG/WebP를 RGBA로 디코딩한 SHA256 일치로 픽셀 손실 없음을 확인했다. index 표시/확대 링크의 캐시는 v3로 갱신했다. 제품 JS/백엔드/배치 변경 없음.
+- 합성 Chromium `agent_ui_browser.py --dashboard` 5개 해상도29/29/25/26/26건(135), 기본 Agent1280/390 각49건(98) 통과. 1366 빈 상태 캡처를 직접 확인했고 기존 로딩·숨김/복원·대화 기능을 유지했다. git diff --check 통과. 실제 운영 환경/전체 Python 회귀 not run (정적 이미지 재교체).
+
+## 2026-10-30 — 두 번째 대화 안내 이미지로 교체
+
+- 사용자 지정 `docs/design/Gemini_Generated_main_image2.png`를 확인한 뒤 원본 내용/해상도2400×1792를 유지해 `web/agent-intro.webp`로 무손실 변환했다(약6.1→2.9MB). 제공 이미지의 배경과 하단 화면도 그대로 보존했다. index의 이미지/확대 링크에 v=2를 추가해 캐시를 분리하고 alt를 새 도식 설명으로 변경했다. runner의 이미지 임베딩도 쿼리 문자열에 대응하도록 수정했다. 백엔드/제품 JS/레이아웃 변경 없음. 매핑 WEB-001.
+- `.venv/bin/python server/tests/agent_ui_browser.py --dashboard`:1366/1920/1024/768/390 폭에서29/29/25/26/26건(135), 기본 Agent:1280/390 각각49건(98) 통과. 이미지 로딩·숨김/복원 및 기존 대화 동작을 포함하며 합성 API/SSE 기반 Chromium이다. 1366 캡처를 직접 확인했다. py_compile/diff 검사 통과. Python 전체/실제 운영 환경 검증 not run (정적 이미지 교체).
+
+## 2026-10-30 — 대화 시작 안내 이미지 적용
+
+- 사용자가 승인한 계획대로 WEB-001/003, NFR-008 범위에서 가운데 빈 대화의 기존 다이아몬드/문구를 `docs/design/Gemini_Generated_main_image1.png`로 대체했다. 원본은 보존하고 기존 ffmpeg libwebp lossless 인코딩으로 2400×1792 해상도의 `web/agent-intro.webp`를 생성했다(약5.3→2.7MB). 새 이미지 생성/내용 편집·추가 의존성 설치는 하지 않았다.
+- `web/index.html/styles.css`: 기존 agent-empty ID를 유지하고 안내 이미지/대체 텍스트·새 탭 확대 링크를 배치했다. 원본 비율 전체가 보이도록 contain·화면별 높이 제한을 적용했다. 작은 화면에서는 이미지 내부 글자가 작으므로 클릭/키보드로 크게 볼 수 있다. 기존 질문 시작 시 숨김·대화 지우기 시 복원·예시/입력/전송 동작은 그대로다. CSS 캐시 버전 intro-image. 실제 현장 영상/이미지 수신 기능을 추가한 것이 아니라 사용자가 제공한 정적 시스템 설명 이미지다. 제품 JS/백엔드 변경 없음.
+- 브라우저 runner에 실제 WebP 임베딩과 빈 상태 캡처를 추가했다. 최초 큰 data URL 방식은 Chromium 크기 제한으로 빈 페이지/timeout 실패해 Page.setDocumentContent 방식으로 수정했다. 실패/skip 삭제 없이 Agent는 초기 이미지 decode/원본 크기/표시·질문 시 숨김/지우기 복원4개 검사를 추가했고, XSS 검사는 새 정적 이미지와 구분해 .agent-exchange 내 삽입을 검사하도록 조정했다.
+- 최종 `.venv/bin/python server/tests/agent_ui_browser.py --dashboard` →1366/1920/1024/768/390 폭에서29/29/25/26/26건(135) 통과. 기본 Agent →1280/390 각49건(98), `--monitor` →각39건(78) 통과. 합계311건, failures=[]이며 합성 API/SSE Chromium이다. 빈 안내 캡처 `/tmp/edge-vlm-dashboard-intro-1366.png`, `-390.png`를 직접 확인했다. 1366에서는 대화 영역 높이에 맞춰 축소되며 원문 가독성은 확대 링크로 보완한다.
+- 임시 DB TestClient로 `/static/agent-intro.webp`의 HTTP200, image/webp MIME, 파일 전체 바이트 일치와 index 참조를 확인했다. 기존 Starlette/httpx 경고1건 외 오류 없음. node 문법(agent_ui/dashboard_ui), runner py_compile, git diff --check 통과. 전체 Python/실제 운영 DB·Android/VLM/LLM 검증은 not run (정적 안내 UI 변경). 원본과 기존 사용자 변경은 보존했다.
+
+## 2026-10-30 — 전체 타이틀 확대·굵기 강화
+
+- 사용자 요청 WEB-001. 현재 파일의 헤더는 기존 전체 문구였으므로 이를 보존하며 `web/index.html/styles.css`를 패치했다. 현장눈은32px/900, 지능형 상황분석은24px/800, AI는 밝은 블루로 강조하고 절제된 타이틀 그림자를 적용했다. 모바일은 기본24px에 비례 축소하며 외부 폰트 의존성은 추가하지 않았다. CSS 캐시 버전 title-bold, 브라우저 탭 제목은 기존 전체 문구 유지다. JS/백엔드/3단 배치/실제 데이터 처리는 변경하지 않았다.
+- `.venv/bin/python server/tests/agent_ui_browser.py --dashboard` →1366×768/1920×1080/1024×900/768×1024/390×844에서 각각29/29/25/26/26건, 합계135건 통과. 합성 API/SSE 기반 Chromium이며 1366·390 캡처를 직접 확인했다. 제목 잘림·가로 넘침 없고 장치2대 무스크롤 유지. `git diff --check` 통과. JS 변경 없음, Python/실제 운영 환경 검증 not run (HTML/CSS 변경).
+
+## 2026-10-30 — 장치 카드 컴팩트화·상태 상세
+
+- 사용자 요청 범위 WEB-001/002, NFR-008. 기존 3단 디자인·API/WS/Agent/감시 Job 및 데이터 갱신은 유지했다. TASKS/PROGRESS와 장치 렌더링·보고 상세 팝업·기존 UI 회귀를 읽었다. 변경 전 브라우저에서 1366×768 장치2대 무스크롤/카드 상세/키보드 상세/관찰 없는 장치 상세 4개 요구 검사가 실패함을 확인했다.
+- `web/app.js`: 장치 카드에는 ID/연결·배터리/카메라/VLM·마지막 수신·최근 분석 한 줄만 표시한다. 상태 미수신 값은 `-`, 절대 수신 시각은 title/상세에 보존한다. 카드 전체 클릭/Enter/Space로 기존 dialog를 재사용해 이름·앱 버전·상태 갱신·전체 장치 JSON·최신 관찰 원문/메타데이터/JSON을 확인한다. 관찰 없는 장치도 열린다. 최근 관찰 버튼은 중첩 조작 없이 한 줄 span으로 바꿨고 텍스트는 기존 textContent/안전 렌더러를 사용한다.
+- `web/index.html/styles.css`: 장치의 영문 kicker/설명 문구와 카드 안 중복 앱 버전·상태 갱신 배지를 상세로 정리하고 패딩/간격·이름/최근 분석 줄임표를 조정했다. 첫 조정에서 높이 검사가 여전히 실패해 카드 세로 패딩을 추가 축소한 뒤 통과했다. 낮은 데스크톱 화면에서는 대화/목록의 내부 스크롤 높이를 줄여 1366×768에서도 AI 질문 입력과 전송을 쉽게 찾게 했다. 알람과 AI의 강조·3단 배치 및 모바일 재배치는 유지하며 캐시 버전을 compact-devices로 변경했다.
+- `server/tests/browser/dashboard_ui.js`에 실제 DOM 크기/scrollHeight 기반 장치2대 무스크롤, 전체 상태+관찰 원문, 안전 렌더링, 클릭/키보드, 보고 없는 장치 상세 검사를 추가했다. runner 대시보드 해상도를 1366×768·1920×1080·1024×900·768×1024·390×844로 변경했다. 최종 `.venv/bin/python server/tests/agent_ui_browser.py --dashboard` →각각 **29/29/25/26/26 passed**, failures=[] (합계135). 요청한 두 해상도 캡처를 직접 검토했고 1366 최종 입력/전송 버튼도 화면 안에 보임을 확인했다. 캡처 `/tmp/edge-vlm-dashboard-ui-1366.png`, `/tmp/edge-vlm-dashboard-ui-1920.png`.
+- 기존 `.venv/bin/python server/tests/agent_ui_browser.py` →1280/390 각각 **45 passed**, `--monitor` →각각 **39 passed**. 최종 CSS 조정 후에도 모두 통과했다. 관련 API `.venv/bin/python -m pytest server/tests/test_m2_web.py server/tests/test_m2_dashboard.py server/tests/test_m2_admin_history.py server/tests/test_monitor_alerts.py server/tests/test_agent.py -q --tb=short` → **59 passed, 1 warning (6.41s)**. 기존 Starlette/httpx 경고다. node 문법 검사(app/dashboard_ui), runner py_compile, `git diff --check` 통과. 기존 제어·오류·중지·로그아웃·SSE·알림 읽음·보조 기능 회귀를 포함한다.
+- NOT RUN: 전체 Python 회귀(프런트엔드 영향에 따른 관련 검증만 실행), 운영 DB/실제 장치2대·Android/VLM/Qwen·외부 네트워크. 브라우저는 승인된 샌드박스 밖 Chromium+합성 API/SSE이고 API 테스트는 임시 DB/모의 LLM이다. 백엔드 제품 코드/운영 데이터/인증·스키마·프로토콜 변경 없음. 이전 UI 변경과 사용자 미추적 파일을 보존했다. 반영에는 웹 새로고침이 필요하다.
+
+## 2026-10-30 — 텍스트 기반 관리자 UI 재디자인 v2
+
+- 사용자 지정 `docs/codex_ai_hyeonjangnun_ui_redesign_text_only_v2.md` 전체 요구사항과 AGENTS/TASKS/PROGRESS, 기존 HTML/CSS/JS·API 및 브라우저 회귀를 확인했다. 매핑 WEB-001/002/003, NFR-008. 장치 ID·상태/텔레메트리·최근 보고, 알람 해제/배너/소리, Agent 예시/진행/중지/지우기/출처, 감시 상태/페이지/제어·알림 읽음/SSE, 타임라인 조회/상세/이전 기록, 보조 분석/직접 질의를 보존 대상으로 확인했다.
+- `web/index.html/styles.css`의 기존 ID·바인딩을 유지하며 네이비 헤더, 밝은 바탕, 좌측 장치/감시·중앙 AI 대화·우측 알람/타임라인 3영역을 적용했다. 1100px 이하 2열, 768px 이하 알람→AI→장치→감시→타임라인 1열이다. 긴 목록은 내부 스크롤, 대화는 질문/답변 말풍선, 기존 안내는 접이식, 예시 질문은 모바일 가로 스크롤로 정리했다. 타임라인 연결선·유형 배지, 텍스트 전용 안내·빈 상태, 포커스·줄바꿈·reduced-motion도 적용했다. CSS/JS 캐시 버전은 dashboard2다.
+- `web/app.js` 변경은 표현/접근성에 한정했다. 기존 활성 알람의 실제 심각도에 따른 패널 강조, 안전한 textContent 기반 3줄 미리보기/전체 펼치기, 타임라인 Enter/Space 상세 열기, reduced-motion에 따른 알람 이동이다. warning/critical 활성 이벤트와 DB 기반 감시 알림은 별개로 유지한다. FastAPI/WS/SQLite/Agent Loop/모델/Scheduler/인증·API 경로/폴링·SSE 계약은 수정하지 않았다. 영상·사진·가짜 관측 결과나 카운터·새 제품 기능/의존성은 추가하지 않았다.
+- `server/tests/agent_ui_browser.py --dashboard`와 `server/tests/browser/dashboard_ui.js`로 기존 합성 transport를 재사용했다. 0알람, warning/critical 및 배너/개별·전체 해제, 닫힌 알람 요약·펼친 원문·XSS, 온라인/오프라인 혼재·전체 오프라인·텔레메트리, 긴 ID/25건 타임라인·키보드 상세, 대화 전송/진행/답변·안전 렌더링, 보조 기능·가로 넘침을 확인했다. 기존 agent_ui.js의 예전 상하 배치 검사는 장치/대화 접근성 검사로 교체했고 기존 기능 검사는 유지했다.
+- 최종 Chromium 결과: `.venv/bin/python server/tests/agent_ui_browser.py` →1280/390 각각 **45 passed**, `--monitor` →각각 **39 passed**, `--dashboard` →1440x900/1920x1080 각각 **24 passed**, 1024x900 **21 passed**, 768x1024/390x844 각각 **22 passed**. 총281개 검사, failures=[]다. 합성 API/SSE이며 실제 Qwen/Android 연결 시험이 아니다. 정상·critical의 데스크톱/모바일 및 감시 화면 캡처를 직접 검토했다. 캡처는 `/tmp/edge-vlm-dashboard-ui-{width}.png`, `dashboard-warning-{width}.png`, `dashboard-critical-{width}.png`다.
+- 관련 API 회귀: `.venv/bin/python -m pytest server/tests/test_m2_web.py server/tests/test_m2_dashboard.py server/tests/test_m2_admin_history.py server/tests/test_monitor_alerts.py server/tests/test_agent.py -q --tb=short` → **59 passed, 1 warning (6.62s)**. 기존 Starlette/httpx deprecation 경고다. node 문법 검사(app/dashboard_ui/agent_ui), runner py_compile 및 `git diff --check` 통과. 샌드박스 Chromium은 Operation not permitted로 시작 실패, TestClient는 출력 없이 정지하여 중단했고, 동일 검증을 승인된 샌드박스 밖에서 실행해 위 결과를 얻었다. 실패를 삭제/skip하지 않았다.
+- NOT RUN: 전체 Python 회귀(UI 영향 범위에 따라 관련59건만 실행), 운영 서버/DB·실제 Android/VLM/로컬 Qwen·외부 HTTPS/WSS·실제 스피커 및 장시간 현장 시험. 운영 자료/키/장치 큐는 사용·변경하지 않았다. 기존 미추적 사용자 지시 문서와 docs/design은 보존했다. M5/J7 외부 현장 인수 미완료 상태는 유지한다. 반영 후 웹 새로고침이 필요하다.
+
 ## 2026-10-30 — 외부 Android event_code 불일치 해결
 
 - 사용자가 외부 Android 구현 측에서 event_code 생성 문제를 직접 수정 완료했다고 확인 (SRV-002, P-05).
