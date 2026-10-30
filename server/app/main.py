@@ -7,6 +7,7 @@ import logging
 import re
 import uuid
 from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
 
 from fastapi import Depends, FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -18,6 +19,11 @@ from .db import Database, utcnow_iso
 from .analysis import AnalysisError, AnalysisRequest, AnalysisService, validate_configuration
 from .agent import AgentService
 from .queries import QueryError, QueryService
+from .monitor_jobs import MonitorService, build_router
+from .monitor_events import EventMonitor
+from .monitor_periodic import PeriodicMonitor
+from .monitor_alerts import build_alert_router
+from .agent_monitor import AgentRequest
 
 log = logging.getLogger("edge-vlm")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -30,6 +36,8 @@ query_service = QueryService(manager)
 analysis_service = AnalysisService()
 agent_service = AgentService(analysis_service.lock, query_service)
 _sweeper_task: asyncio.Task | None = None
+event_monitor: EventMonitor | None = None
+periodic_monitor: PeriodicMonitor | None = None
 
 
 def get_db() -> Database:
@@ -52,25 +60,38 @@ async def _sweeper() -> None:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    global db, _sweeper_task
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    global db, _sweeper_task, event_monitor, periodic_monitor
     import os
 
     os.makedirs(os.path.dirname(os.path.abspath(config.DB_PATH)) or ".", exist_ok=True)
     db = Database(config.DB_PATH)
     db.reset_for_startup()  # P-15: all offline, unfinished queries failed
+    MonitorService(db).expire()  # J1: persisted active/paused Jobs that ended while stopped
     _sweeper_task = asyncio.create_task(_sweeper())
-    log.info("startup db=%s", config.DB_PATH)
-    yield
-    if _sweeper_task:
-        _sweeper_task.cancel()
-        try:
-            await _sweeper_task
-        except asyncio.CancelledError:
-            pass
+    event_monitor = EventMonitor(db, analysis_service.lock)
+    worker = event_monitor
+    worker.start()
+    periodic_monitor = PeriodicMonitor(db, query_service, analysis_service.lock)
+    periodic = periodic_monitor
+    try:
+        periodic.start()
+        log.info("startup db=%s", config.DB_PATH)
+        yield
+    finally:
+        await periodic.stop()
+        await worker.stop()
+        if _sweeper_task:
+            _sweeper_task.cancel()
+            try:
+                await _sweeper_task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(title="Edge VLM M1", lifespan=lifespan)
+app.include_router(build_router(get_db))
+app.include_router(build_alert_router(get_db))
 
 
 @app.exception_handler(Exception)
@@ -184,7 +205,7 @@ async def analyze_history(body: AnalysisRequest) -> StreamingResponse | JSONResp
 
 
 @app.post("/api/v1/agent", dependencies=[Depends(auth.require_admin)], response_model=None)
-async def run_agent(body: AnalysisRequest, authorization: str | None = Header(default=None)) -> StreamingResponse | JSONResponse:
+async def run_agent(body: AgentRequest, authorization: str | None = Header(default=None)) -> StreamingResponse | JSONResponse:
     try:
         validate_configuration()
     except AnalysisError as exc:
@@ -354,6 +375,8 @@ async def _handle_device_message(device_id: str, ws: WebSocket, msg: dict) -> No
         inserted = store.insert_message(device_id, msg["message_id"], mtype, msg["payload"], msg["timestamp"])
         ack = protocol.build_ack(device_id, None, msg["message_id"], "accepted" if inserted else "duplicate")
         await ws.send_text(json.dumps(ack, ensure_ascii=False))
+        if inserted and event_monitor is not None:
+            event_monitor.notify()
         log.info("stored type=%s device=%s duplicate=%s", mtype, device_id, not inserted)
     elif mtype == "status":
         store.store_status(device_id, msg["payload"])  # E-03 snapshot, still no ACK (SS7.2)

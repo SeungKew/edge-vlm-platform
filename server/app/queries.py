@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from pydantic import ValidationError
@@ -34,6 +35,7 @@ class QueryService:
     async def submit(
         self, store: Database, device_id: str, prompt: str, timeout_sec: int, *,
         request_id: str | None = None, track_result: bool = False,
+        guard: Callable[[], bool] | None = None,
     ) -> dict:
         async with self._dispatch_lock:
             if store.get_device(device_id) is None:
@@ -41,6 +43,8 @@ class QueryService:
             ws = await self.manager.get(device_id)
             if ws is None:
                 raise QueryError("DEVICE_OFFLINE", "Device offline")
+            if guard is not None and not guard():
+                raise QueryError("INTERNAL_ERROR", "Query no longer active")
             if track_result:
                 store.sweep_timeouts()
                 if store.has_active_query(device_id):

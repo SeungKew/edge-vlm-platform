@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 현장눈 지능형 상황분석</title>
-<link rel="stylesheet" href="/static/styles.css?v=20261030-agent5">
+<link rel="stylesheet" href="/static/styles.css?v=20261030-monitor6">
 </head>
 <body>
 <aside id="alarm-banner" hidden>
@@ -45,7 +45,7 @@
       <h2 id="agent-heading">현장눈과 대화</h2>
       <button id="agent-clear" type="button">대화 지우기</button>
     </div>
-    <p class="muted" id="agent-policy">최근 10개 질문을 이 페이지에서만 표시합니다. 새로고침·로그아웃 시 지워집니다. 질문마다 장치와 기간을 적어 주세요. 이전 대화는 자동으로 이어지지 않습니다.</p>
+    <p class="muted" id="agent-policy">최근 10개 질문을 이 페이지에서만 표시합니다. 감시의 “방금 만든/그 감시”는 이 대화에서만 참조합니다. 새로고침·대화 지우기·로그아웃 시 참조가 초기화됩니다. 기록·현재 상황 질문은 장치와 기간을 적어 주세요.</p>
     <div id="agent-messages" role="log" aria-label="상황 분석 대화" aria-live="polite" tabindex="0">
       <p id="agent-empty" class="muted">과거 기록, 현재 현장, 과거와 현재의 차이를 질문하세요.</p>
     </div>
@@ -54,6 +54,8 @@
       <button type="button" data-agent-question="지난 1시간 동안 어떤 변화가 있었어?">지난 1시간 변화</button>
       <button type="button" data-agent-question="어제 발생한 중요 이벤트를 알려줘.">어제 이벤트</button>
       <button type="button" data-agent-question="지난 2시간 동안 통로에 장애물이 있었어? 지금도 있어?">과거와 현재 비교</button>
+      <button type="button" data-agent-question="앞으로 3시간 동안 1번 현장에서 사람이 나타나면 알려줘.">3시간 감시 등록</button>
+      <button type="button" data-agent-question="현재 실행 중인 감시 목록을 보여줘.">감시 목록</button>
     </div>
     <form id="agent-form">
       <label for="agent-prompt">상황 분석 질문</label>
@@ -67,6 +69,29 @@
     <p id="agent-hint" class="muted">시간은 서울 기준입니다. 현재 상황 확인이 필요하면 스마트폰에 새 분석을 요청합니다.</p>
     <p id="agent-status" role="status" aria-live="polite"></p>
     <p class="note">관찰 자료와 해석을 함께 확인하세요. 보이지 않음은 존재하지 않음을 뜻하지 않으며, 현장 안전을 보장하지 않습니다.</p>
+  </section>
+  <section id="monitor-panel" aria-label="예약·조건 감시">
+    <p class="note">감시 알림은 서버에 저장됩니다. 실시간 표시는 이 웹이 열려 있을 때 제공되며, 다시 열면 미확인 이력을 확인할 수 있습니다. OS 푸시·문자·메일은 제공하지 않습니다.</p>
+    <div class="monitor-layout">
+      <section class="card" aria-labelledby="monitor-jobs-heading">
+        <div class="monitor-head"><h2 id="monitor-jobs-heading">실행 중 감시</h2>
+          <label>상태 <select id="monitor-job-filter"><option value="">전체</option><option value="active">실행 중</option><option value="paused">일시정지</option><option value="expired">만료</option><option value="cancelled">취소</option></select></label>
+        </div>
+        <div id="monitor-job-list" class="monitor-list"></div>
+        <p id="monitor-job-empty" class="muted">표시할 감시가 없습니다.</p>
+        <div class="monitor-paging"><button id="monitor-jobs-prev" type="button" disabled>이전</button><span id="monitor-job-page" class="muted"></span><button id="monitor-jobs-next" type="button" disabled>다음</button></div>
+      </section>
+      <section class="card" aria-labelledby="monitor-alerts-heading">
+        <div class="monitor-head"><h2 id="monitor-alerts-heading">최근 감시 알림 <span id="monitor-unread" class="monitor-badge" aria-live="polite" aria-label="미확인 알림 수">0</span></h2>
+          <label><input id="monitor-unread-only" type="checkbox" checked>미확인만</label>
+        </div>
+        <p id="monitor-connection" class="muted" role="status">연결 대기</p>
+        <div id="monitor-alert-list" class="monitor-list"></div>
+        <p id="monitor-alert-empty" class="muted">표시할 감시 알림이 없습니다.</p>
+        <div class="monitor-paging"><button id="monitor-alerts-prev" type="button" disabled>이전</button><button id="monitor-alerts-latest" type="button">최근 알림</button><button id="monitor-alerts-next" type="button" disabled>다음</button></div>
+      </section>
+    </div>
+    <p id="monitor-error" class="error" role="alert"></p>
   </section>
   <details id="legacy-tools" class="legacy-tools">
     <summary>보조 기능: 기간별 변화 조회 · 장치 직접 질의</summary>
@@ -155,6 +180,6 @@
     <button id="delete-confirm-btn" class="danger" type="button" disabled>모두 삭제</button>
   </div>
 </dialog>
-<script src="/static/app.js?v=20261030-agent5"></script>
+<script src="/static/app.js?v=20261030-monitor6"></script>
 </body>
 </html>

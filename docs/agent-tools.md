@@ -65,6 +65,9 @@ Pydantic 모델의 `model_json_schema()`로 정확한 스키마를 얻는다.
 단계 2의 도구 등록 시 인자는 모델로 검증하고 인증은 별도의 서버 컨텍스트에서 전달해야 한다.
 단계 1 자체는 도구 실행 HTTP 경로나 native function calling을 포함하지 않는다.
 단계 2의 별도 API·실행 루프는 [Agent 문서](agent.md)를 참고한다.
+감시 J6의 생성/목록/상세/일시정지/재개/취소/알림 도구는 같은 Registry에 추가되며,
+스키마는 server/app/agent_monitor.py, 계약·예시는 [감시 Job 문서](monitor-jobs.md#j6-기존-agent의-감시-job-tool)를 참고한다.
+위 단계 1 읽기 전용 도구의 입력/출력 및 권한은 유지한다.
 
 검증:
 

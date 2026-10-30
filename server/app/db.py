@@ -54,16 +54,111 @@ CREATE TABLE IF NOT EXISTS device_status (
   payload_json TEXT NOT NULL,
   received_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS monitor_jobs (
+  job_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  device_id TEXT NOT NULL REFERENCES devices(device_id),
+  condition_text TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('event_driven','periodic_query')),
+  interval_seconds INTEGER,
+  starts_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('active','paused','expired','cancelled')),
+  confirmations INTEGER NOT NULL CHECK(confirmations >= 1),
+  cooldown_seconds INTEGER NOT NULL CHECK(cooldown_seconds >= 0),
+  trigger_policy TEXT NOT NULL CHECK(trigger_policy = 'false_to_true'),
+  last_condition_state TEXT NOT NULL DEFAULT 'unknown'
+    CHECK(last_condition_state IN ('true','false','unknown')),
+  last_evaluated_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  UNIQUE(owner_id, idempotency_key),
+  CHECK((mode='event_driven' AND interval_seconds IS NULL) OR
+        (mode='periodic_query' AND interval_seconds > 0))
+);
+CREATE INDEX IF NOT EXISTS monitor_jobs_owner_created ON monitor_jobs(owner_id, created_at DESC, job_id);
+CREATE INDEX IF NOT EXISTS monitor_jobs_device_status ON monitor_jobs(device_id, status, mode);
+CREATE TABLE IF NOT EXISTS monitor_runs (
+  run_id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES monitor_jobs(job_id),
+  observation_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  match TEXT NOT NULL CHECK(match IN ('true','false','unknown')),
+  evidence TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  evaluated_at TEXT NOT NULL,
+  UNIQUE(job_id, observation_id)
+);
+CREATE TABLE IF NOT EXISTS monitor_alerts (
+  alert_id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES monitor_jobs(job_id),
+  run_id TEXT NOT NULL UNIQUE REFERENCES monitor_runs(run_id),
+  created_at TEXT NOT NULL,
+  read_at TEXT
+);
+CREATE TABLE IF NOT EXISTS monitor_observations (
+  queue_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT NOT NULL REFERENCES monitor_jobs(job_id),
+  message_row_id INTEGER NOT NULL,
+  message_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','done','skipped')),
+  created_at TEXT NOT NULL,
+  finished_at TEXT,
+  error_code TEXT,
+  UNIQUE(job_id, message_row_id)
+);
+CREATE INDEX IF NOT EXISTS monitor_observations_pending ON monitor_observations(status, queue_id);
+CREATE TABLE IF NOT EXISTS monitor_checks (
+  check_id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES monitor_jobs(job_id),
+  generation INTEGER NOT NULL,
+  request_id TEXT NOT NULL UNIQUE,
+  scheduled_at TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  status TEXT NOT NULL CHECK(status IN ('running','ready','done','skipped','interrupted')),
+  answer TEXT,
+  capture_timestamp TEXT,
+  received_at TEXT,
+  error_code TEXT,
+  UNIQUE(job_id, scheduled_at)
+);
+CREATE INDEX IF NOT EXISTS monitor_checks_status ON monitor_checks(status, job_id);
 """
+
+# J2 additive migration for existing J1 files; definitions are constant SQL.
+MONITOR_EVALUATOR_COLUMNS = {
+    "monitor_jobs": {
+        "consecutive_matches": "INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_matches >= 0)",
+        "condition_latched": "INTEGER NOT NULL DEFAULT 0 CHECK(condition_latched IN (0,1))",
+        "last_triggered_at": "TEXT",
+        "last_observed_at": "TEXT",
+        "evaluation_generation": "INTEGER NOT NULL DEFAULT 0",
+        "next_run_at": "TEXT",
+    },
+    "monitor_runs": {
+        "observed_at": "TEXT",
+        "should_alert": "INTEGER NOT NULL DEFAULT 0 CHECK(should_alert IN (0,1))",
+        "applied": "INTEGER NOT NULL DEFAULT 1 CHECK(applied IN (0,1))",
+    },
+}
 
 
 class Database:
-    def __init__(self, path: str):
+    def __init__(self, path: str) -> None:
         self.path = path
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         with _lock, self.conn:
             self.conn.executescript(SCHEMA)
+            for table, definitions in MONITOR_EVALUATOR_COLUMNS.items():
+                existing = {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+                for column, definition in definitions.items():
+                    if column not in existing:
+                        self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     # -- startup reset (P-15 / SRV-005): offline + fail unfinished queries --
     def reset_for_startup(self) -> None:
@@ -161,23 +256,26 @@ class Database:
         payload: dict,
         device_timestamp: str,
     ) -> bool:
-        try:
-            with _lock, self.conn:
+        received_at = utcnow_iso()
+        with _lock, self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO messages (device_id, message_id, type, payload_json,"
+                " device_timestamp, received_at) VALUES (?,?,?,?,?,?)"
+                " ON CONFLICT(device_id, message_id) DO NOTHING",
+                (device_id, message_id, type_, json.dumps(payload, ensure_ascii=False),
+                 device_timestamp, received_at),
+            )
+            if cursor.rowcount == 0:
+                return False
+            if type_ in ("report", "event"):
+                # J3: queue and source commit together; never infer in the receiver.
                 self.conn.execute(
-                    "INSERT INTO messages (device_id, message_id, type, payload_json,"
-                    " device_timestamp, received_at) VALUES (?,?,?,?,?,?)",
-                    (
-                        device_id,
-                        message_id,
-                        type_,
-                        json.dumps(payload, ensure_ascii=False),
-                        device_timestamp,
-                        utcnow_iso(),
-                    ),
-                )
+                    "INSERT INTO monitor_observations(job_id,message_row_id,message_id,generation,created_at)"
+                    " SELECT job_id,?,?,evaluation_generation,? FROM monitor_jobs"
+                    " WHERE device_id=? AND mode='event_driven' AND status='active'"
+                    " AND julianday(starts_at)<=julianday(?) AND julianday(expires_at)>julianday(?)",
+                    (cursor.lastrowid, message_id, received_at, device_id, received_at, received_at))
             return True
-        except sqlite3.IntegrityError:
-            return False
 
     def count_message(self, device_id: str, message_id: str) -> int:
         with _lock:

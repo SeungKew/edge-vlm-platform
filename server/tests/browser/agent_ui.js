@@ -18,6 +18,14 @@ window.fetch = async (url, options = {}) => {
   const json = value => new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
   if (path === "/api/v1/devices") return json({ devices: [{ device_id: "phone001", name: "1번 현장", connection_state: "online", last_seen_at: new Date().toISOString(), app_version: "test", status: null }] });
   if (path.startsWith("/api/v1/reports")) return json({ reports: __mock.reports });
+  if (path.startsWith("/api/v1/monitor-jobs")) return json({ jobs: [] });
+  if (path === "/api/v1/monitor-alerts/stream") {
+    const stream = new ReadableStream({ start(controller) {
+      options.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")), { once: true });
+    } });
+    return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
+  }
+  if (path.startsWith("/api/v1/monitor-alerts")) return json({ alerts: [], unread_count: 0, has_more: false, next_before_id: null });
   if (path === "/api/v1/agent") {
     const item = { options, body: JSON.parse(options.body) };
     __mock.agents.push(item);
@@ -74,6 +82,7 @@ window.fetch = async (url, options = {}) => {
     check("예시는 자동 질의하지 않음", __mock.agents.length === beforeExamples);
     const first = await send("어제 오후 3~6시 변화 <img src=x onerror=alert(1)>");
     check("인증 및 명시 시간대", first.options.headers.Authorization === "Bearer synthetic-browser-admin" && first.body.timezone === "Asia/Seoul");
+    check("대화·요청 UUID 전달", /^[0-9a-f-]{36}$/.test(first.body.conversation_id) && /^[0-9a-f-]{36}$/.test(first.body.turn_id));
     $("agent-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     check("중복 요청 방지", __mock.agents.length === 1 && $("agent-send").disabled);
     emit(first, { type: "status", text: "기록과 장치 정보를 조회하고 있습니다…" });
@@ -85,6 +94,7 @@ window.fetch = async (url, options = {}) => {
     check("UTF-8 분할 및 마크다운", last().querySelector(".agent-answer").textContent.includes("한글 답변"));
     check("출처 장치와 서울 기간", last().querySelector(".agent-sources").textContent.includes("phone001") && last().querySelector(".agent-sources").textContent.includes("서울") && last().textContent.includes("2026"));
     const second = await send("현재 상황을 확인해 줘.");
+    check("대화 참조 유지·요청 키 분리", second.body.conversation_id === first.body.conversation_id && second.body.turn_id !== first.body.turn_id);
     emit(second, { type: "status", text: "스마트폰에 현재 현장 분석을 요청하고 있습니다…" });
     await wait(() => $("agent-status").textContent.includes("스마트폰"));
     const live = { tool: "request_visual_analysis", device_id: "phone001", status: "completed", capture_timestamp: "2026-10-30T12:00:00+09:00", received_at: "2026-10-30T03:00:01Z", same_capture_as: "older" };
@@ -108,6 +118,9 @@ window.fetch = async (url, options = {}) => {
     check("관찰 결과 없음 안내", last().textContent.includes("조회된 기록이 없습니다"));
     await complete(await send("현재 어느 현장인지 미지정"), "확인할 장치를 지정해 주세요.", [{ tool: "get_devices", devices: [{ device_id: "phone001", connection_state: "online" }, { device_id: "phone002", connection_state: "online" }] }]);
     check("장치 미지정 안내와 선택 근거", last().textContent.includes("장치를 지정") && last().textContent.includes("phone002"));
+    const jobReceipt = { tool: "create_monitor_job", job_id: "10000000-0000-4000-8000-000000000001", device_id: "phone001", mode: "event_driven", status: "active", expires_at: "2026-10-30T09:00:00Z" };
+    await complete(await send("3시간 감시 등록"), "감시 등록 결과", [jobReceipt]);
+    check("실제 감시 출처 표시", last().querySelector(".agent-sources").textContent.includes(jobReceipt.job_id) && last().textContent.includes("만료"));
     const broken = await send("중간 연결 종료");
     emit(broken, { type: "delta", text: "연결 종료 전에 확보한 답변" }); broken.controller.close();
     await wait(() => !$("agent-send").disabled);
@@ -128,6 +141,7 @@ window.fetch = async (url, options = {}) => {
     const old = await send("늦은 인증 오류"); $("agent-clear").click();
     __mock.mode = "stream";
     const current = await send("새 요청"); old.resolve(new Response("", { status: 401 }));
+    check("대화 지우기로 감시 참조 초기화", current.body.conversation_id !== old.body.conversation_id);
     await complete(current, "새 요청 유지");
     check("취소된 인증 오류가 새 로그인 상태를 지우지 않음", !$("dash").hidden && last().textContent.includes("새 요청 유지"));
     const pending = await send("알림 확인 중");

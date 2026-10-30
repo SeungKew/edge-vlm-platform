@@ -126,6 +126,19 @@ input, select, button { font-size: 0.95rem; padding: 0.4rem; margin: 0.2rem 0; }
 #alarm-banner[hidden] { display: none; }
 #alarm-banner button { margin-left: auto; background: #fff; color: #b00020; border: none; padding: 0.25rem 0.7rem; cursor: pointer; }
 /* dialogs */
+.monitor-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.8rem; }
+.monitor-layout .card { min-width: 0; }
+.monitor-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.monitor-head h2 { margin: 0; font-size: 1.05rem; }
+.monitor-badge { background: #e7e9ee; color: #333; border-radius: 12px; padding: 0.1rem 0.45rem; font-size: 0.8rem; }
+.monitor-list { max-height: 410px; overflow: auto; margin-top: 0.6rem; }
+.monitor-item { border: 1px solid #ddd; border-radius: 6px; padding: 0.65rem; margin-bottom: 0.5rem; overflow-wrap: anywhere; }
+.monitor-item p { margin: 0.3rem 0; white-space: pre-wrap; }
+.monitor-item.unread { border-left: 4px solid #c18000; background: #fffaf0; }
+.monitor-actions, .monitor-paging { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; }
+.monitor-item button { font-size: 0.83rem; }
+#monitor-error:empty { display: none; }
+@media (max-width: 900px) { .monitor-layout { grid-template-columns: minmax(0, 1fr); } }
 dialog { border: none; border-radius: 8px; padding: 1rem; max-width: 560px; width: 90%; }
 dialog::backdrop { background: rgba(0,0,0,.45); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }

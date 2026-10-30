@@ -1,4 +1,4 @@
-/* v0.2 control-room dashboard (vanilla JS). REST polling only; WS contract untouched. */
+/* Control-room dashboard (vanilla JS). Admin SSE is separate from device WS. */
 "use strict";
 const $ = (id) => document.getElementById(id);
 const TERMINAL = new Set(["completed", "failed", "timed_out"]);
@@ -22,6 +22,8 @@ let soundOn = localStorage.getItem("edge_sound") !== "off";
 let audioCtx = null;
 let analysisController = null;
 let agentRun = null;
+let agentConversationId = agentUUID();
+let monitorSession = null;
 
 // Keep the device/auth bar visible below a wrapping critical alarm while scrolling.
 if (typeof ResizeObserver !== "undefined") {
@@ -247,6 +249,7 @@ async function loadDevices(quiet = false) {
     else if (firstOnline) sel.value = firstOnline;
     if (sel.value) sessionStorage.setItem("edge_device", sel.value);
     renderDevices();
+    if (monitorSession) renderMonitorJobs(monitorSession);
     fail("");
   } catch (e) { if (e.message !== "auth" && !quiet) fail("장치 목록을 불러오지 못했습니다."); }
 }
@@ -489,7 +492,13 @@ function resetAnalysis(focusInput = false) {
 }
 $("analysis-reset").addEventListener("click", () => resetAnalysis(true));
 
-/* Agent conversation: page-memory only; each question is an independent request. */
+/* Only verified Job references share a conversation; evidence questions stay independent. */
+function agentUUID() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes].map(value => value.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 const AGENT_ERRORS = {
   AGENT_LIMIT: "실행 한도에 도달했습니다. 장치나 기간을 좁혀 다시 질문하세요.",
   AGENT_TIMEOUT: "분석 시간이 초과되었습니다. 장치나 기간을 좁혀 다시 질문하세요.",
@@ -504,6 +513,7 @@ function agentTime(value) {
   return value && !isNaN(date.getTime()) ? date.toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) + " (서울)" : "시각 미확인";
 }
 function agentProgress(text = "") {
+  if (text.includes("감시")) return "감시 작업 처리 중…";
   if (text.includes("기다리")) return "다른 분석이 끝나기를 기다리는 중…";
   if (text.includes("스마트폰")) return "스마트폰에 질의 중…";
   if (text.includes("기록과") || text.includes("기록 조회")) return "기록 조회 중…";
@@ -527,6 +537,8 @@ function renderAgentSources(container, sources) {
       const label = source.tool === "get_event_history" ? "이벤트" : "관찰 기록";
       item.textContent = `${source.device_id} · ${label} · ${agentTime(source.start_at)} ~ ${agentTime(source.end_at)} (종료 미포함) · ${source.count}건 · 서버 수신 시각 기준`;
       if (source.truncated) item.textContent += " · 일부 자료만 조회됨";
+    } else if (source.tool.endsWith("monitor_job") || source.tool === "list_monitor_jobs" || source.tool === "list_monitor_alerts") {
+      item.textContent = source.job_id ? `감시 Job ${source.job_id} · ${source.device_id} · ${source.status} · 만료 ${agentTime(source.expires_at)}` : `감시 조회 ${source.count}건${source.unread_count != null ? ` · 미확인 ${source.unread_count}건` : ""}${source.truncated ? " · 추가 페이지 있음" : ""}`;
     } else { continue; }
     list.appendChild(item);
   }
@@ -549,6 +561,7 @@ function stopAgent() {
 }
 function resetAgent(focusInput = false) {
   stopAgent();
+  agentConversationId = agentUUID();
   $("agent-messages").querySelectorAll(".agent-exchange").forEach(node => node.remove());
   $("agent-empty").hidden = false;
   $("agent-form").reset();
@@ -588,7 +601,7 @@ $("agent-form").addEventListener("submit", async event => {
   messages.scrollTop = messages.scrollHeight;
   try {
     const response = await fetch("/api/v1/agent", { method: "POST", headers: authHeaders(),
-      signal: run.controller.signal, body: JSON.stringify({ prompt, timezone: "Asia/Seoul" }) });
+      signal: run.controller.signal, body: JSON.stringify({ prompt, timezone: "Asia/Seoul", conversation_id: agentConversationId, turn_id: agentUUID() }) });
     if (agentRun !== run) return;
     if (response.status === 401 || response.status === 403) { showLogin(); return; }
     if (!response.ok) {
@@ -597,7 +610,10 @@ $("agent-form").addEventListener("submit", async event => {
     }
     await readAnalysisStream(response, update => {
       if (agentRun !== run || run.controller.signal.aborted) return;
-      if (Array.isArray(update.sources)) { run.sources = update.sources; renderAgentSources(sourceBox, run.sources); }
+      if (Array.isArray(update.sources)) {
+        run.sources = update.sources; renderAgentSources(sourceBox, run.sources);
+        if (run.sources.some(source => source.tool.includes("monitor_"))) refreshMonitor();
+      }
       if (update.type === "status") status.textContent = agentProgress(update.text);
       if (update.type === "delta") { run.answer += update.text || ""; body.innerHTML = mdLite(run.answer); }
       if (update.type === "done") {
@@ -619,8 +635,167 @@ $("agent-form").addEventListener("submit", async event => {
   } finally { finishAgentRun(run); }
 });
 
+/* J5 persistent monitor history; all actions use the existing admin Bearer token. */
+const MONITOR_STATUS = { active: "실행 중", paused: "일시정지", expired: "만료", cancelled: "취소" };
+function monitorText(tag, text, className = "") {
+  const element = document.createElement(tag);
+  element.textContent = text; element.className = className;
+  return element;
+}
+function monitorButton(text, action, id, session) {
+  const button = monitorText("button", text);
+  button.type = "button"; button.dataset.monitorAction = action; button.dataset.monitorId = id;
+  button.disabled = session.busy.has(id);
+  button.addEventListener("click", () => changeMonitor(session, id, action));
+  return button;
+}
+function renderMonitorJobs(session) {
+  if (monitorSession !== session) return;
+  const list = $("monitor-job-list"); list.replaceChildren();
+  for (const job of session.jobs) {
+    const device = devicesCache.find(d => d.device_id === job.device_id);
+    const ended = Date.parse(job.expires_at) <= Date.now();
+    const status = ended && ["active", "paused"].includes(job.status) ? "expired" : job.status;
+    const item = monitorText("article", "", "monitor-item monitor-job"); item.dataset.jobId = job.job_id;
+    item.appendChild(monitorText("strong", `${device?.name || job.device_id} · ${device?.connection_state === "online" ? "온라인" : "오프라인"}`));
+    item.appendChild(monitorText("p", job.condition_text));
+    const state = status === "active" && Date.parse(job.starts_at) > Date.now() ? "시작 대기" : MONITOR_STATUS[status];
+    item.appendChild(monitorText("p", `${state || status} · ${job.mode === "event_driven" ? "보고 기반" : `주기 재관찰 · ${job.interval_seconds}초`}`, "muted"));
+    item.appendChild(monitorText("p", `시작 ${agentTime(job.starts_at)} · 만료 ${agentTime(job.expires_at)}`, "muted"));
+    const next = status !== "active" ? "-" : job.mode === "event_driven" ? "새 보고 수신 시" : job.next_run_at ? agentTime(job.next_run_at) : "확인 중";
+    item.appendChild(monitorText("p", `다음 확인 ${next} · Job ${job.job_id}`, "muted"));
+    const actions = monitorText("div", "", "monitor-actions");
+    if (status === "active") actions.appendChild(monitorButton("일시정지", "pause", job.job_id, session));
+    if (status === "paused") actions.appendChild(monitorButton("재개", "resume", job.job_id, session));
+    if (["active", "paused"].includes(status)) actions.appendChild(monitorButton("취소", "cancel", job.job_id, session));
+    item.appendChild(actions); list.appendChild(item);
+  }
+  $("monitor-job-empty").hidden = session.jobs.length > 0;
+  $("monitor-job-page").textContent = session.jobs.length ? `${session.jobOffset + 1}~${session.jobOffset + session.jobs.length}` : "";
+  $("monitor-jobs-prev").disabled = session.jobOffset === 0;
+  $("monitor-jobs-next").disabled = !session.moreJobs;
+}
+function renderMonitorAlerts(session) {
+  if (monitorSession !== session) return;
+  const list = $("monitor-alert-list"); list.replaceChildren();
+  for (const alert of session.alerts) {
+    const item = monitorText("article", "", `monitor-item monitor-alert${alert.read_at ? "" : " unread"}`);
+    item.dataset.alertId = alert.alert_id;
+    item.appendChild(monitorText("strong", `${alert.device_name || alert.device_id} · ${alert.read_at ? "읽음" : "미확인"}`));
+    item.appendChild(monitorText("p", alert.condition_text));
+    item.appendChild(monitorText("p", `관찰 ${agentTime(alert.observed_at)} · Job ${alert.job_id}`, "muted"));
+    item.appendChild(monitorText("p", `근거: ${alert.evidence || "-"}`));
+    item.appendChild(monitorText("p", alert.reason || "", "muted"));
+    if (!alert.read_at) item.appendChild(monitorButton("읽음 처리", "read", alert.alert_id, session));
+    list.appendChild(item);
+  }
+  $("monitor-unread").textContent = String(session.unreadCount);
+  $("monitor-alert-empty").hidden = session.alerts.length > 0;
+  $("monitor-alerts-prev").disabled = session.alertHistory.length === 0;
+  $("monitor-alerts-next").disabled = !session.nextAlert;
+}
+async function monitorFetch(session, path, options = {}) {
+  const response = await fetch(path, { cache: "no-store", ...options, headers: { "Content-Type": "application/json", "Authorization": session.authorization, ...options.headers }, signal: session.controller.signal });
+  if (monitorSession !== session) throw new DOMException("Stale monitor request", "AbortError");
+  if (response.status === 401 || response.status === 403) { showLogin(); throw new DOMException("Authentication ended", "AbortError"); }
+  if (!response.ok) throw new Error(`감시 요청에 실패했습니다 (${response.status}). 새로고침 후 상태를 확인하세요.`);
+  return response;
+}
+async function refreshMonitor(session = monitorSession) {
+  if (!session || monitorSession !== session) return;
+  if (session.refreshing) { session.again = true; return; }
+  session.refreshing = true;
+  const version = session.version;
+  try {
+    const jobs = new URLSearchParams({ limit: "51", offset: String(session.jobOffset) });
+    if (session.jobFilter) jobs.set("status", session.jobFilter);
+    const alerts = new URLSearchParams({ limit: "50", unread_only: String(session.unreadOnly) });
+    if (session.alertCursor) alerts.set("before_id", session.alertCursor);
+    const responses = await Promise.all([monitorFetch(session, `/api/v1/monitor-jobs?${jobs}`), monitorFetch(session, `/api/v1/monitor-alerts?${alerts}`)]);
+    const [jobData, alertData] = await Promise.all(responses.map(response => response.json()));
+    if (monitorSession !== session) return;
+    if (version !== session.version) { session.again = true; return; }
+    session.jobs = jobData.jobs.slice(0, 50); session.moreJobs = jobData.jobs.length > 50;
+    session.alerts = [...new Map(alertData.alerts.map(alert => [alert.alert_id, alert])).values()];
+    session.unreadCount = alertData.unread_count; session.nextAlert = alertData.next_before_id;
+    if (session.errorSource === "refresh") { $("monitor-error").textContent = ""; session.errorSource = null; }
+    renderMonitorJobs(session); renderMonitorAlerts(session);
+  } catch (error) {
+    if (monitorSession === session && error.name !== "AbortError") { session.errorSource = "refresh"; $("monitor-error").textContent = error.message; }
+  } finally {
+    if (monitorSession === session) {
+      session.refreshing = false;
+      if (session.again) { session.again = false; refreshMonitor(session); }
+    }
+  }
+}
+async function changeMonitor(session, id, action) {
+  if (monitorSession !== session || session.busy.has(id)) return;
+  if (action === "cancel" && !window.confirm("이 감시를 취소할까요? 취소한 감시는 재개할 수 없습니다.")) return;
+  session.busy.add(id); renderMonitorJobs(session); renderMonitorAlerts(session);
+  $("monitor-error").textContent = ""; session.errorSource = null;
+  try {
+    const path = action === "read" ? `/api/v1/monitor-alerts/${encodeURIComponent(id)}/read` : `/api/v1/monitor-jobs/${encodeURIComponent(id)}/${action}`;
+    await monitorFetch(session, path, { method: "POST" });
+  } catch (error) {
+    if (monitorSession === session && error.name !== "AbortError") { session.errorSource = "action"; $("monitor-error").textContent = error.message; }
+  } finally {
+    if (monitorSession === session) {
+      session.busy.delete(id); session.version++;
+      renderMonitorJobs(session); renderMonitorAlerts(session);
+      refreshMonitor(session);
+    }
+  }
+}
+async function connectMonitor(session) {
+  if (monitorSession !== session) return;
+  try {
+    const response = await monitorFetch(session, "/api/v1/monitor-alerts/stream", { headers: { Accept: "text/event-stream" } });
+    $("monitor-connection").textContent = "실시간 알림 연결됨";
+    await readAnalysisStream(response, event => {
+      if (monitorSession !== session) return;
+      if (event.type === "monitor_refresh") refreshMonitor(session);
+      if (event.type === "error" && ["UNAUTHORIZED", "FORBIDDEN"].includes(event.code)) showLogin();
+    }, { handleErrors: true });
+  } catch (error) { /* DB history remains authoritative across reconnects. */ }
+  if (monitorSession === session) {
+    $("monitor-connection").textContent = "알림 연결 재시도 중 · 저장된 이력은 유지됩니다.";
+    session.retry = setTimeout(() => connectMonitor(session), 2000);
+  }
+}
+function stopMonitor() {
+  const session = monitorSession; monitorSession = null;
+  if (session) { clearTimeout(session.retry); session.controller.abort(); }
+  $("monitor-job-list").replaceChildren(); $("monitor-alert-list").replaceChildren();
+  $("monitor-unread").textContent = "0"; $("monitor-error").textContent = "";
+  $("monitor-connection").textContent = "연결 대기";
+}
+function startMonitor() {
+  stopMonitor();
+  const session = { controller: new AbortController(), authorization: `Bearer ${token()}`, retry: null, jobs: [], alerts: [],
+    busy: new Set(), refreshing: false, again: false, errorSource: null, version: 0, jobOffset: 0, jobFilter: "", moreJobs: false,
+    unreadOnly: true, unreadCount: 0, alertCursor: null, alertHistory: [], nextAlert: null };
+  monitorSession = session;
+  $("monitor-job-filter").value = ""; $("monitor-unread-only").checked = true;
+  renderMonitorJobs(session); renderMonitorAlerts(session);
+  refreshMonitor(session); connectMonitor(session);
+}
+function monitorView(change) {
+  if (!monitorSession) return;
+  change(monitorSession); monitorSession.version++;
+  $("monitor-error").textContent = ""; monitorSession.errorSource = null; refreshMonitor();
+}
+$("monitor-job-filter").addEventListener("change", event => monitorView(session => { session.jobFilter = event.target.value; session.jobOffset = 0; }));
+$("monitor-jobs-prev").addEventListener("click", () => monitorView(session => { session.jobOffset = Math.max(0, session.jobOffset - 50); }));
+$("monitor-jobs-next").addEventListener("click", () => monitorView(session => { session.jobOffset += 50; }));
+$("monitor-unread-only").addEventListener("change", event => monitorView(session => { session.unreadOnly = event.target.checked; session.alertCursor = null; session.alertHistory = []; }));
+$("monitor-alerts-next").addEventListener("click", () => monitorView(session => { session.alertHistory.push(session.alertCursor); session.alertCursor = session.nextAlert; }));
+$("monitor-alerts-prev").addEventListener("click", () => monitorView(session => { session.alertCursor = session.alertHistory.pop() || null; }));
+$("monitor-alerts-latest").addEventListener("click", () => monitorView(session => { session.alertCursor = null; session.alertHistory = []; }));
+
 /* auth + boot */
 function showLogin() {
+  stopMonitor();
   resetAgent();
   resetAnalysis();
   clearInterval(pollTimer); clearInterval(dashTimer);
@@ -633,12 +808,14 @@ function showDash() {
   resetTimeline();
   updateClock(); // topbar clock repaint on entry/restoration
   renderAlertPanel(); // restore undismissed warning/critical alerts from localStorage
+  startMonitor();
   loadDevices(true).then(pollTimeline);
   clearInterval(dashTimer);
   dashTimer = setInterval(() => {
     if (document.hidden) return; // relief when tab in background
     updateClock();
     pollTimeline().then(loadDevices);
+    refreshMonitor();
     $("poll-info").textContent = `갱신 ${fmtDT(new Date().toISOString())}`;
   }, 5000);
   const rid = sessionStorage.getItem("edge_active_query");
@@ -710,7 +887,7 @@ $("delete-confirm-btn").addEventListener("click", async () => {
   }
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && token() && !$("dash").hidden) { updateClock(); pollTimeline(); loadDevices(true); }
+  if (!document.hidden && token() && !$("dash").hidden) { updateClock(); pollTimeline(); loadDevices(true); refreshMonitor(); }
 });
 
 if (token()) showDash();

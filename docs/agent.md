@@ -25,10 +25,11 @@
 5. 각 `tool_call_id`에 대응하는 `role=tool` JSON 결과를 추가하고 후속 호출
 6. 최종 답변 및 서버가 구성한 장치·기간·촬영/수신 시각 출처 제공
 
-허용 도구는 get_devices/get_observation_history/get_event_history/request_visual_analysis이다.
+기존 도구는 get_devices/get_observation_history/get_event_history/request_visual_analysis이며,
+감시 J6에서 [Job 관리 도구 7개](monitor-jobs.md#j6-기존-agent의-감시-job-tool)를 같은 Registry에 추가했다.
 자유 텍스트를 함수 호출로 파싱하지 않으며, 알 수 없는 도구와 잘못된 인자는 실행하지 않고
 안전한 오류를 role=tool로 돌려 수정 기회를 준다. 인증 실패는 즉시 종료한다.
-임의 SQL/코드/스케줄 실행과 카메라 설정 변경은 제공하지 않는다.
+허용된 Job 서비스 외의 임의 SQL/코드/스케줄 실행과 카메라 설정 변경은 제공하지 않는다.
 
 응답은 `text/event-stream`의 `data: JSON` 형식이다.
 
@@ -49,7 +50,8 @@
 
 설정 오류는 스트림 시작 전 503이다. 실행 중 오류는 SSE error로 전달되므로 HTTP 200만으로
 완료를 판단하면 안 된다. 지원하지 않는 native API는 오류로 끝나며 문자열 파싱 대안은 없다.
-요청별 대화 이력은 메모리에서만 유지하고 종료 시 버린다. 대화 저장/재개 API는 없다.
+요청별 전체 messages는 종료 시 버린다. 감시 J6의 선택적 conversation_id/turn_id(UUID)는
+검증된 Job 참조와 생성 재시도에만 사용한다. 원문 대화 저장/재개 API는 없다.
 
 ## 설정과 배포
 
@@ -203,7 +205,7 @@ status/meta/delta/done/error를 기존 SSE 파서로 수신하며, error에서�
 
 - 화면에는 최근 10개 질문과 답변을 페이지 메모리에서만 표시한다. 초과하면 오래된 표시부터 제거한다.
 - 새로고침/페이지 이탈/로그아웃/인증 만료 시 Agent 대화는 복원하지 않는다. 질문마다 장치와 기간을 명시한다.
-- 각 질문은 독립 요청이며 이전 대화를 모델에 자동 전달하지 않는다. 대화 원문을 localStorage/sessionStorage에 저장하지 않는다.
+- 기록/현재 질문은 독립 요청이며 이전 전체 대화를 모델에 자동 전달하지 않는다. 감시 J6는 인증·대화별 최근 Job ID와 확인 대상만 기억한다. 대화 원문을 localStorage/sessionStorage에 저장하지 않는다.
 - 전송에는 기존 관리자 Bearer 인증을 사용한다. 기존 서버 queries 감사 이력 및 보조 질의 request_id 복구 정책은 유지한다.
 - 중지/대화 지우기/로그아웃은 현재 HTTP 요청을 취소하며 이전 응답이 새 질문을 덮어쓰지 못하게 한다.
   이미 장치에서 시작된 추론 자체를 취소하는 명령은 없으며 서버 단계 3의 정리 규칙을 따른다.

@@ -21,7 +21,7 @@ import websockets
 ROOT = Path(__file__).resolve().parents[2]
 
 
-async def run_checks(debug_url: str) -> None:
+async def run_checks(debug_url: str, monitor: bool = False) -> None:
     async with websockets.connect(debug_url, max_size=12_000_000) as socket:
         next_id = 0
 
@@ -40,7 +40,8 @@ async def run_checks(debug_url: str) -> None:
         html = (ROOT / "web/index.html").read_text()
         css = (ROOT / "web/styles.css").read_text()
         app = (ROOT / "web/app.js").read_text()
-        harness = (ROOT / "server/tests/browser/agent_ui.js").read_text()
+        harness = (ROOT / "server/tests/browser" / ("monitor_ui.js" if monitor else "agent_ui.js")).read_text()
+        artifact = "monitor" if monitor else "agent"
         import re
 
         html = re.sub(r'<link rel="stylesheet"[^>]+>', "<style>" + css + "</style>", html)
@@ -65,16 +66,21 @@ async def run_checks(debug_url: str) -> None:
                 error = await command("Runtime.evaluate", {"expression": "window.__uiError || document.body.innerText.slice(-1000)", "returnByValue": True})
                 raise AssertionError(str(error))
             screenshot = await command("Page.captureScreenshot", {"format": "png"})
-            Path(f"/tmp/edge-vlm-agent-ui-{width}.png").write_bytes(base64.b64decode(screenshot["data"]))
-            await command("Runtime.evaluate", {"expression": "document.getElementById('agent-card').scrollIntoView({block:'start'}); window.scrollBy(0, -document.getElementById('topbar').offsetHeight - document.getElementById('alarm-banner').offsetHeight - 8)"})
+            Path(f"/tmp/edge-vlm-{artifact}-ui-{width}.png").write_bytes(base64.b64decode(screenshot["data"]))
+            target = "monitor-panel" if monitor else "agent-card"
+            await command("Runtime.evaluate", {"expression": f"document.getElementById('{target}').scrollIntoView({{block:'start'}}); window.scrollBy(0, -document.getElementById('topbar').offsetHeight - document.getElementById('alarm-banner').offsetHeight - 8)"})
             focused = await command("Page.captureScreenshot", {"format": "png"})
-            Path(f"/tmp/edge-vlm-agent-ui-focused-{width}.png").write_bytes(base64.b64decode(focused["data"]))
+            Path(f"/tmp/edge-vlm-{artifact}-ui-focused-{width}.png").write_bytes(base64.b64decode(focused["data"]))
             print(json.dumps({"width": width, **report}, ensure_ascii=False), flush=True)
             if report["failures"]:
                 raise AssertionError(report["failures"])
 
 
 def main() -> None:
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--monitor", action="store_true", help="Run J5 monitoring UI cases")
+    arguments = parser.parse_args()
     cached = sorted((Path.home() / ".cache/ms-playwright").glob("chromium_headless_shell-*/chrome-linux/headless_shell"))
     cached += sorted((Path.home() / ".cache/ms-playwright").glob("chromium_headless_shell-*/chrome-headless-shell-linux64/headless_shell"))
     executable = str(cached[-1]) if cached else (shutil.which("chromium") or shutil.which("chromium-browser"))
@@ -106,7 +112,7 @@ def main() -> None:
                         time.sleep(0.1)
                 if not pages:
                     raise RuntimeError("Chromium debug endpoint did not start: " + log_path.read_text()[-2000:])
-                asyncio.run(run_checks(next(page["webSocketDebuggerUrl"] for page in pages if page["type"] == "page")))
+                asyncio.run(run_checks(next(page["webSocketDebuggerUrl"] for page in pages if page["type"] == "page"), arguments.monitor))
             finally:
                 try:
                     process.terminate()

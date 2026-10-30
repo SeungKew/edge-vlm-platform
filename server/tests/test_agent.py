@@ -87,7 +87,8 @@ async def test_native_chain_and_sources(store: Database, authorization: str, llm
     assert second["messages"][-1]["role"] == "tool"
     assert second["messages"][-1]["tool_call_id"] == "call-1"
     assert json.loads(second["messages"][-1]["content"])["devices"][0]["device_id"] == "phone001"
-    assert {tool["function"]["name"] for tool in second["tools"]} == {"get_devices", "get_observation_history", "get_event_history", "request_visual_analysis"}
+    from server.app.agent_monitor import MONITOR_TOOL_SCHEMAS
+    assert {tool["function"]["name"] for tool in second["tools"]} == {"get_devices", "get_observation_history", "get_event_history", "request_visual_analysis"} | set(MONITOR_TOOL_SCHEMAS)
     assert "phone001" in "".join(e.get("text", "") for e in events if e["type"] == "delta")
     assert events[-1]["sources"][0]["tool"] == "get_devices"
     assert "private user prompt" not in caplog.text and authorization not in caplog.text
