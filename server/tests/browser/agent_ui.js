@@ -1,0 +1,175 @@
+/* Synthetic browser-only transport: never contact a real server or LLM. */
+const mockStorage = () => {
+  const values = new Map();
+  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)),
+    removeItem: key => values.delete(key), clear: () => values.clear(), key: i => [...values.keys()][i] ?? null,
+    get length() { return values.size; } };
+};
+Object.defineProperty(window, "localStorage", { value: mockStorage() });
+Object.defineProperty(window, "sessionStorage", { value: mockStorage() });
+sessionStorage.setItem("edge_admin_token", "synthetic-browser-admin");
+localStorage.setItem("edge_sound", "off");
+window.__uiError = "";
+window.addEventListener("error", event => { window.__uiError = String(event.message); });
+window.__mock = { agents: [], reports: [], mode: "stream", calls: [] };
+window.fetch = async (url, options = {}) => {
+  const path = String(url);
+  __mock.calls.push(path);
+  const json = value => new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
+  if (path === "/api/v1/devices") return json({ devices: [{ device_id: "phone001", name: "1번 현장", connection_state: "online", last_seen_at: new Date().toISOString(), app_version: "test", status: null }] });
+  if (path.startsWith("/api/v1/reports")) return json({ reports: __mock.reports });
+  if (path === "/api/v1/agent") {
+    const item = { options, body: JSON.parse(options.body) };
+    __mock.agents.push(item);
+    if (__mock.mode === "defer") return new Promise(resolve => { item.resolve = resolve; });
+    if (__mock.mode === "http-error") return new Response(JSON.stringify({ error_code: "LLM_NOT_CONFIGURED", message: "로컬 LLM 설정을 확인하세요." }), { status: 503 });
+    const stream = new ReadableStream({ start(controller) { item.controller = controller; } });
+    return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
+  }
+  if (path === "/api/v1/analysis") return new Response('data: {"type":"delta","text":"기존 기간 분석 답변"}\n\ndata: {"type":"done"}\n\n', { headers: { "Content-Type": "text/event-stream" } });
+  if (path.includes("/devices/") && path.endsWith("/queries")) return new Response(JSON.stringify({ request_id: "synthetic-query" }), { status: 202 });
+  if (path.includes("/queries/")) return json({ status: "completed", answer: "기존 실시간 답변" });
+  throw new Error("unexpected synthetic route: " + path);
+};
+// BROWSER_CHECKS
+(async () => {
+  const failures = [], passes = [];
+  const check = (name, condition) => { (condition ? passes : failures).push(name); };
+  const wait = async condition => {
+    for (let n = 0; n < 100; n++) { if (condition()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
+    throw new Error("condition timed out");
+  };
+  const send = async prompt => {
+    const before = __mock.agents.length;
+    $("agent-prompt").value = prompt;
+    $("agent-form").requestSubmit();
+    await wait(() => __mock.agents.length === before + 1);
+    return __mock.agents.at(-1);
+  };
+  const emit = (item, event) => {
+    const bytes = new TextEncoder().encode("data: " + JSON.stringify(event) + "\n\n");
+    // Split UTF-8 characters across byte boundaries, as a real stream may do.
+    for (let i = 0; i < bytes.length; i++) item.controller.enqueue(bytes.slice(i, i + 1));
+  };
+  const complete = async (item, text = "관찰 결과입니다.", sources = []) => {
+    emit(item, { type: "delta", text }); emit(item, { type: "done", sources });
+    item.controller.close();
+    await wait(() => !$("agent-send").disabled);
+  };
+  const last = () => document.querySelector(".agent-exchange:last-child");
+  const source = { tool: "get_observation_history", device_id: "phone001", start_at: "2026-10-29T15:00:00+09:00", end_at: "2026-10-29T18:00:00+09:00", count: 2, truncated: false };
+  try {
+    check("Agent 입력창 존재", !!document.getElementById("agent-form"));
+    if (!$("agent-form")) throw new Error("Agent UI is required for behavior checks");
+    await wait(() => $("device-grid").children.length === 1);
+    check("장치와 알림 영역 유지", !!$("alert-panel") && $("online-count").textContent.includes("1/1"));
+    check("장치가 대화보다 위에 배치", $("devices-card").getBoundingClientRect().top < $("agent-card").getBoundingClientRect().top);
+    check("초기 대화는 비어 있음", !document.querySelector(".agent-exchange") && !$("agent-empty").hidden);
+    check("보조 기능 기본 접힘", !$("legacy-tools").open);
+    const beforeExamples = __mock.agents.length;
+    for (const button of document.querySelectorAll("[data-agent-question]")) {
+      button.click();
+      check("예시 질문 입력 " + button.textContent, $("agent-prompt").value === button.dataset.agentQuestion);
+    }
+    check("예시는 자동 질의하지 않음", __mock.agents.length === beforeExamples);
+    const first = await send("어제 오후 3~6시 변화 <img src=x onerror=alert(1)>");
+    check("인증 및 명시 시간대", first.options.headers.Authorization === "Bearer synthetic-browser-admin" && first.body.timezone === "Asia/Seoul");
+    $("agent-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    check("중복 요청 방지", __mock.agents.length === 1 && $("agent-send").disabled);
+    emit(first, { type: "status", text: "기록과 장치 정보를 조회하고 있습니다…" });
+    await wait(() => $("agent-status").textContent.includes("기록 조회"));
+    check("진행 상태 표시", last().textContent.includes("기록 조회"));
+    emit(first, { type: "meta", sources: [source] });
+    await complete(first, "한글 답변 **변화** <img src=x onerror=alert(1)> 안전을 보장하지 않습니다.", [source]);
+    check("질문과 답변 HTML 실행 방지", !last().querySelector("img") && last().querySelector("strong").textContent === "변화");
+    check("UTF-8 분할 및 마크다운", last().querySelector(".agent-answer").textContent.includes("한글 답변"));
+    check("출처 장치와 서울 기간", last().querySelector(".agent-sources").textContent.includes("phone001") && last().querySelector(".agent-sources").textContent.includes("서울") && last().textContent.includes("2026"));
+    const second = await send("현재 상황을 확인해 줘.");
+    emit(second, { type: "status", text: "스마트폰에 현재 현장 분석을 요청하고 있습니다…" });
+    await wait(() => $("agent-status").textContent.includes("스마트폰"));
+    const live = { tool: "request_visual_analysis", device_id: "phone001", status: "completed", capture_timestamp: "2026-10-30T12:00:00+09:00", received_at: "2026-10-30T03:00:01Z", same_capture_as: "older" };
+    await complete(second, "현재 프레임에 사람이 보입니다. 관찰 공백이 있을 수 있습니다.", [live]);
+    check("대화 누적", document.querySelectorAll(".agent-exchange").length === 2);
+    check("촬영 시각 및 중복 관찰 안내", last().textContent.includes("촬영") && last().textContent.includes("독립적인 확인 증거"));
+    const partial = await send("과거와 현재를 비교해 줘.");
+    emit(partial, { type: "delta", text: "확보한 관찰: 통로 장애물 의심" });
+    emit(partial, { type: "error", code: "AGENT_LIMIT", message: "limit", partial: true, sources: [source] });
+    partial.controller.close();
+    await wait(() => !$("agent-send").disabled);
+    check("한도 초과 부분 답변 보존", last().textContent.includes("통로 장애물 의심") && last().textContent.includes("부분 답변") && last().textContent.includes("실행 한도") && last().textContent.includes("phone001"));
+    const offline = await send("두 현장 비교");
+    emit(offline, { type: "delta", text: "일부 현장은 확인하지 못했습니다." });
+    emit(offline, { type: "done", partial: true, sources: [{ ...live, status: "failed", error_code: "DEVICE_OFFLINE", capture_timestamp: null }] });
+    offline.controller.close();
+    await wait(() => !$("agent-send").disabled);
+    check("오프라인 및 정상 부분 결과", last().textContent.includes("오프라인") && last().textContent.includes("일부 결과"));
+    const empty = await send("어제 이벤트");
+    await complete(empty, "해당 기간 기록이 없습니다.", [{ ...source, count: 0 }]);
+    check("관찰 결과 없음 안내", last().textContent.includes("조회된 기록이 없습니다"));
+    await complete(await send("현재 어느 현장인지 미지정"), "확인할 장치를 지정해 주세요.", [{ tool: "get_devices", devices: [{ device_id: "phone001", connection_state: "online" }, { device_id: "phone002", connection_state: "online" }] }]);
+    check("장치 미지정 안내와 선택 근거", last().textContent.includes("장치를 지정") && last().textContent.includes("phone002"));
+    const broken = await send("중간 연결 종료");
+    emit(broken, { type: "delta", text: "연결 종료 전에 확보한 답변" }); broken.controller.close();
+    await wait(() => !$("agent-send").disabled);
+    check("잘린 스트림은 완료로 표시하지 않음", last().textContent.includes("연결이 종료") && last().textContent.includes("확보한 답변"));
+    __mock.mode = "http-error";
+    await send("설정 오류"); await wait(() => !$("agent-send").disabled);
+    check("HTTP 오류 안내", last().textContent.includes("설정"));
+    __mock.mode = "stream";
+    const stopped = await send("중지할 요청"); $("agent-cancel").click();
+    check("중지 즉시 재질의 가능", stopped.options.signal.aborted && !$("agent-send").disabled && last().textContent.includes("중지"));
+    const replacement = await send("중지 후 새 질문");
+    emit(stopped, { type: "error", code: "INTERNAL_ERROR", message: "OLD ERROR" }); stopped.controller.close();
+    await complete(replacement, "새 질문의 정상 답변");
+    check("늦은 응답이 새 질문을 덮지 않음", last().textContent.includes("새 질문의 정상 답변") && !$("agent-status").textContent.includes("OLD ERROR"));
+    $("agent-clear").click();
+    check("대화 지우기", !document.querySelector(".agent-exchange") && !$("agent-empty").hidden && document.activeElement === $("agent-prompt"));
+    __mock.mode = "defer";
+    const old = await send("늦은 인증 오류"); $("agent-clear").click();
+    __mock.mode = "stream";
+    const current = await send("새 요청"); old.resolve(new Response("", { status: 401 }));
+    await complete(current, "새 요청 유지");
+    check("취소된 인증 오류가 새 로그인 상태를 지우지 않음", !$("dash").hidden && last().textContent.includes("새 요청 유지"));
+    const pending = await send("알림 확인 중");
+    __mock.reports = [{ id: 1, type: "event", device_id: "phone001", message_id: "synthetic-critical", received_at: new Date().toISOString(), payload: { severity: "critical", event_code: "smoke_suspected", text: "합성 연기 의심 알림" } }];
+    await pollTimeline();
+    check("Agent 처리 중 알림 유지", !$("alarm-banner").hidden && $("alert-list").textContent.includes("합성 연기"));
+    await complete(pending);
+    $("agent-card").scrollIntoView({ block: "start" });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    check("스크롤 중 알림이 상단 상태바를 가리지 않음", $("topbar").getBoundingClientRect().top >= $("alarm-banner").getBoundingClientRect().bottom - 1);
+    $("legacy-tools").open = true;
+    $("analysis-prompt").value = "어제 변화"; $("analysis-form").requestSubmit();
+    await wait(() => $("analysis-answer").textContent.includes("기존 기간 분석 답변"));
+    $("prompt").value = "사람?"; $("query-form").requestSubmit();
+    await wait(() => $("query-answer").textContent.includes("기존 실시간 답변"));
+    check("기존 두 입력 기능 유지", __mock.calls.includes("/api/v1/analysis") && __mock.calls.some(path => path.includes("/devices/phone001/queries")));
+    $("legacy-tools").open = false;
+    for (let n = 0; n < 11; n++) await complete(await send("질문 " + n), "답변 " + n);
+    check("대화 10개 상한", document.querySelectorAll(".agent-exchange").length === 10 && !$("agent-messages").textContent.includes("질문 0"));
+    check("대화 원문을 저장소에 쓰지 않음", [sessionStorage, localStorage].every(storage => !Array.from({ length: storage.length }, (_, i) => storage.getItem(storage.key(i))).some(value => /질문 10|답변 10/.test(value))));
+    check("반응형 가로 넘침 없음", document.documentElement.scrollWidth <= window.innerWidth);
+    const box = $("agent-prompt").getBoundingClientRect();
+    check("입력창 화면 폭 안에 배치", box.left >= 0 && box.right <= window.innerWidth);
+    check("상단 버튼 줄바꿈 방지", getComputedStyle($("logout-btn")).whiteSpace === "nowrap" && getComputedStyle($("alarm-dismiss")).whiteSpace === "nowrap");
+    // Retain a representative state for desktop/mobile screenshot inspection.
+    $("agent-clear").click();
+    await complete(await send("과거와 현재 비교"), "과거에는 장애물이 의심됐고 현재 프레임에서는 보이지 않습니다. 관찰 범위 밖은 확인할 수 없습니다.", [source, live]);
+    $("agent-messages").scrollTop = 0;
+    window.scrollTo(0, 0);
+    check("브라우저 실행 오류 없음", !window.__uiError);
+    // Exercise auth-expiry reset last, then rebuild a screenshot-only example.
+    __mock.mode = "defer";
+    const expired = await send("인증 만료"); expired.resolve(new Response("", { status: 403 }));
+    await wait(() => $("dash").hidden);
+    check("인증 만료 시 대화 삭제", !document.querySelector(".agent-exchange") && !sessionStorage.getItem("edge_admin_token"));
+    sessionStorage.setItem("edge_admin_token", "synthetic-browser-admin"); showDash(); __mock.mode = "stream";
+    await complete(await send("로그아웃 전 대화"));
+    $("logout-btn").click();
+    check("로그아웃 버튼으로도 대화 삭제", !document.querySelector(".agent-exchange") && $("dash").hidden);
+    sessionStorage.setItem("edge_admin_token", "synthetic-browser-admin"); showDash();
+    await complete(await send("과거와 현재 비교"), "과거에는 장애물이 의심됐고 현재 프레임에서는 보이지 않습니다. 관찰 범위 밖은 확인할 수 없습니다.", [source, live]);
+    window.scrollTo(0, 0);
+  } catch (error) { failures.push(error.message); }
+  window.__uiResult = { passed: passes.length, failures };
+})();

@@ -215,16 +215,26 @@ class Database:
             out.append(d)
         return out
 
-    def reports_between(self, start: str, end: str, limit: int) -> list[dict]:
-        """E-05: all devices, server receipt time [start, end), chronological order."""
+    def reports_between(
+        self, start: str, end: str, limit: int, *,
+        device_id: str | None = None, types: tuple[str, ...] = ("report", "event"),
+    ) -> list[dict]:
+        """Receipt time [start, end), chronological; legacy defaults include all devices."""
+        if not types:
+            return []
+        query = (
+            f"SELECT * FROM messages WHERE type IN ({','.join('?' * len(types))})"
+            " AND julianday(received_at)>=julianday(?)"
+            " AND julianday(received_at)<julianday(?)"
+        )
+        args: list = [*types, start, end]
+        if device_id is not None:
+            query += " AND device_id=?"
+            args.append(device_id)
+        query += " ORDER BY julianday(received_at), id LIMIT ?"
+        args.append(limit)
         with _lock:
-            rows = self.conn.execute(
-                "SELECT * FROM messages WHERE type IN ('report','event')"
-                " AND julianday(received_at)>=julianday(?)"
-                " AND julianday(received_at)<julianday(?)"
-                " ORDER BY julianday(received_at), id LIMIT ?",
-                (start, end, limit),
-            ).fetchall()
+            rows = self.conn.execute(query, args).fetchall()
         out = []
         for row in rows:
             item = dict(row)
@@ -233,6 +243,14 @@ class Database:
         return out
 
     # -- queries --
+    def has_active_query(self, device_id: str) -> bool:
+        with _lock:
+            row = self.conn.execute(
+                "SELECT 1 FROM queries WHERE device_id=? AND status IN ('pending','accepted') LIMIT 1",
+                (device_id,),
+            ).fetchone()
+        return row is not None
+
     def create_query(
         self, request_id: str, device_id: str, prompt: str, expires_at: str
     ) -> None:

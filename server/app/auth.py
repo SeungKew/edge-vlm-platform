@@ -27,6 +27,11 @@ def logout(authorization: str | None) -> None:
 
 
 async def require_admin(authorization: str | None = Header(default=None)) -> None:
+    validate_admin(authorization)
+
+
+def validate_admin(authorization: str | None) -> None:
+    """Shared REST/internal-tool guard; single admin has access to all devices."""
     if not config.REQUIRE_ADMIN_AUTH:
         return
     if not authorization or not authorization.startswith("Bearer "):

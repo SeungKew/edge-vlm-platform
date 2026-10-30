@@ -40,7 +40,8 @@ class LlmSettings(BaseModel):
     @field_validator("extra_body")
     @classmethod
     def no_reserved_overrides(cls, value: dict) -> dict:
-        if value.keys() & {"model", "messages", "stream", "max_tokens", "response_format", "api_key"}:
+        if value.keys() & {"model", "messages", "stream", "max_tokens", "response_format", "api_key",
+                           "tools", "tool_choice", "parallel_tool_calls"}:
             raise ValueError("Server options must not override core request fields")
         return value
 

@@ -84,83 +84,89 @@ def validate_envelope(msg: dict, url_device_id: str) -> str | None:
 
 
 def validate_payload(type_: str, payload: dict) -> str | None:
+    """Keep the existing protocol code; diagnostics never include received values."""
+    return "INVALID_PAYLOAD" if payload_validation_issue(type_, payload) is not None else None
+
+
+def payload_validation_issue(type_: str, payload: dict) -> str | None:
+    """First invalid field and expected rule, safe for device errors/server logs."""
     if type_ == "hello":
         if not _len_ok(payload.get("app_version"), 1, 64):
-            return "INVALID_PAYLOAD"
+            return "hello.app_version must be a string of 1..64 characters"
         caps = payload.get("capabilities", [])
         if not isinstance(caps, list) or not all(isinstance(c, str) for c in caps):
-            return "INVALID_PAYLOAD"
+            return "hello.capabilities must be an array of strings"
         return None
     if type_ == "report":
         if not _len_ok(payload.get("text"), 1, 4000):
-            return "INVALID_PAYLOAD"
+            return "report.text must be a string of 1..4000 characters"
         if payload.get("analysis_kind") != "periodic":
-            return "INVALID_PAYLOAD"
+            return "report.analysis_kind must be periodic"
         if not isinstance(payload.get("capture_timestamp"), str) or not _has_tz(
             payload["capture_timestamp"]
         ):
-            return "INVALID_PAYLOAD"
+            return "report.capture_timestamp must be an ISO 8601 string with timezone"
         im = payload.get("inference_ms")
         if not isinstance(im, int) or isinstance(im, bool) or im < 0:
-            return "INVALID_PAYLOAD"
+            return "report.inference_ms must be an integer >= 0"
         return None
     if type_ == "event":
         if not isinstance(payload.get("event_code"), str) or not EVENT_CODE_RE.match(
             payload["event_code"]
         ):
-            return "INVALID_PAYLOAD"
+            return "event.event_code must match [a-z][a-z0-9_]{0,63}"
         if payload.get("severity") not in ("info", "warning", "critical"):
-            return "INVALID_PAYLOAD"
+            return "event.severity must be info, warning or critical"
         if not _len_ok(payload.get("text"), 1, 4000):
-            return "INVALID_PAYLOAD"
+            return "event.text must be a string of 1..4000 characters"
         if not isinstance(payload.get("capture_timestamp"), str) or not _has_tz(
             payload["capture_timestamp"]
         ):
-            return "INVALID_PAYLOAD"
+            return "event.capture_timestamp must be an ISO 8601 string with timezone"
         return None
     if type_ == "status":
         bp = payload.get("battery_percent")
         if bp is not None and (not isinstance(bp, int) or isinstance(bp, bool) or not 0 <= bp <= 100):
-            return "INVALID_PAYLOAD"
+            return "status.battery_percent must be an integer 0..100 or null"
         ch = payload.get("charging")
         if ch is not None and not isinstance(ch, bool):
-            return "INVALID_PAYLOAD"
+            return "status.charging must be a boolean or null"
         if payload.get("camera_state") not in ("ready", "unavailable"):
-            return "INVALID_PAYLOAD"
+            return "status.camera_state must be ready or unavailable"
         if payload.get("vlm_state") not in ("idle", "busy", "error"):
-            return "INVALID_PAYLOAD"
+            return "status.vlm_state must be idle, busy or error"
         return None
     if type_ == "ack":
         if not _is_uuid(payload.get("ack_message_id")):
-            return "INVALID_PAYLOAD"
+            return "ack.ack_message_id must be a UUID"
         if payload.get("status") not in ("accepted", "duplicate"):
-            return "INVALID_PAYLOAD"
+            return "ack.status must be accepted or duplicate"
         return None
     if type_ == "query_result":
         st = payload.get("status")
         if st == "success":
             if not _len_ok(payload.get("answer"), 1, 4000):
-                return "INVALID_PAYLOAD"
+                return "query_result.answer must be a string of 1..4000 characters"
             if not isinstance(payload.get("capture_timestamp"), str) or not _has_tz(
                 payload["capture_timestamp"]
             ):
-                return "INVALID_PAYLOAD"
+                return "query_result.capture_timestamp must be an ISO 8601 string with timezone"
             im = payload.get("inference_ms")
             if not isinstance(im, int) or isinstance(im, bool) or im < 0:
-                return "INVALID_PAYLOAD"
+                return "query_result.inference_ms must be an integer >= 0"
             return None
         if st == "error":
             if payload.get("error_code") not in ERROR_CODES:
-                return "INVALID_PAYLOAD"
+                return "query_result.error_code must be a protocol error code"
             if not _len_ok(payload.get("error_message"), 1, 2000):
-                return "INVALID_PAYLOAD"
+                return "query_result.error_message must be a string of 1..2000 characters"
             return None
-        return "INVALID_PAYLOAD"
+        return "query_result.status must be success or error"
     if type_ == "error":
         if payload.get("error_code") not in ERROR_CODES:
-            return "INVALID_PAYLOAD"
+            return "error.error_code must be a protocol error code"
         if not _len_ok(payload.get("error_message"), 1, 2000):
-            return "INVALID_PAYLOAD"
+            return "error.error_message must be a string of 1..2000 characters"
         return None
     return None  # hello_ack / query built by server; not accepted from device
 

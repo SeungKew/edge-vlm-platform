@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 현장눈 지능형 상황분석</title>
-<link rel="stylesheet" href="/static/styles.css?v=20261029-analysis1">
+<link rel="stylesheet" href="/static/styles.css?v=20261030-agent5">
 </head>
 <body>
 <aside id="alarm-banner" hidden>
@@ -33,13 +33,44 @@
     </div>
     <div class="card side" id="alert-panel">
       <div class="panel-head">
-        <h2>알람 현황 <span id="alarm-btn" class="chip" hidden></span></h2>
+        <h2>알람 현황</h2>
         <button id="alert-clear" type="button">모두 해제</button>
       </div>
       <div id="alert-list" class="alert-list"></div>
       <p id="alert-empty" class="muted">활성 알람 없음 (warning/critical 이벤트가 여기 고정 표시됩니다)</p>
     </div>
   </section>
+  <section class="card" id="agent-card" aria-labelledby="agent-heading">
+    <div class="agent-head">
+      <h2 id="agent-heading">현장눈과 대화</h2>
+      <button id="agent-clear" type="button">대화 지우기</button>
+    </div>
+    <p class="muted" id="agent-policy">최근 10개 질문을 이 페이지에서만 표시합니다. 새로고침·로그아웃 시 지워집니다. 질문마다 장치와 기간을 적어 주세요. 이전 대화는 자동으로 이어지지 않습니다.</p>
+    <div id="agent-messages" role="log" aria-label="상황 분석 대화" aria-live="polite" tabindex="0">
+      <p id="agent-empty" class="muted">과거 기록, 현재 현장, 과거와 현재의 차이를 질문하세요.</p>
+    </div>
+    <div class="agent-examples" aria-label="예시 질문">
+      <button type="button" data-agent-question="1번 현장의 현재 상황을 확인해 줘.">현재 1번 현장</button>
+      <button type="button" data-agent-question="지난 1시간 동안 어떤 변화가 있었어?">지난 1시간 변화</button>
+      <button type="button" data-agent-question="어제 발생한 중요 이벤트를 알려줘.">어제 이벤트</button>
+      <button type="button" data-agent-question="지난 2시간 동안 통로에 장애물이 있었어? 지금도 있어?">과거와 현재 비교</button>
+    </div>
+    <form id="agent-form">
+      <label for="agent-prompt">상황 분석 질문</label>
+      <div class="agent-input-row">
+        <textarea id="agent-prompt" rows="2" maxlength="2000" required aria-describedby="agent-hint"
+          placeholder="현장 이름 또는 장치 ID와 궁금한 내용을 입력하세요."></textarea>
+        <button id="agent-send" type="submit">전송</button>
+        <button id="agent-cancel" type="button" hidden>중지</button>
+      </div>
+    </form>
+    <p id="agent-hint" class="muted">시간은 서울 기준입니다. 현재 상황 확인이 필요하면 스마트폰에 새 분석을 요청합니다.</p>
+    <p id="agent-status" role="status" aria-live="polite"></p>
+    <p class="note">관찰 자료와 해석을 함께 확인하세요. 보이지 않음은 존재하지 않음을 뜻하지 않으며, 현장 안전을 보장하지 않습니다.</p>
+  </section>
+  <details id="legacy-tools" class="legacy-tools">
+    <summary>보조 기능: 기간별 변화 조회 · 장치 직접 질의</summary>
+    <p class="muted">아래 기능은 각각 독립적으로 실행됩니다. 장치 선택은 직접 질의에만 적용됩니다.</p>
   <section class="card" id="analysis-card">
     <h2>지능형 상황 분석</h2>
     <form id="analysis-form">
@@ -77,6 +108,7 @@
       </div>
     </div>
   </section>
+  </details>
   <section class="card timeline-card">
     <h2>보고·이벤트 타임라인</h2>
     <table>
@@ -123,6 +155,6 @@
     <button id="delete-confirm-btn" class="danger" type="button" disabled>모두 삭제</button>
   </div>
 </dialog>
-<script src="/static/app.js?v=20261029-status-elapsed2"></script>
+<script src="/static/app.js?v=20261030-agent5"></script>
 </body>
 </html>

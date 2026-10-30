@@ -21,6 +21,15 @@ let devicesCache = [], latestByDev = new Map();
 let soundOn = localStorage.getItem("edge_sound") !== "off";
 let audioCtx = null;
 let analysisController = null;
+let agentRun = null;
+
+// Keep the device/auth bar visible below a wrapping critical alarm while scrolling.
+if (typeof ResizeObserver !== "undefined") {
+  const alarmSize = new ResizeObserver(() => {
+    document.documentElement.style.setProperty("--alarm-offset", `${$("alarm-banner").getBoundingClientRect().height}px`);
+  });
+  alarmSize.observe($("alarm-banner"));
+}
 
 const token = () => sessionStorage.getItem("edge_admin_token");
 function authHeaders() {
@@ -385,7 +394,7 @@ async function pollQuery(rid) {
 }
 
 /* local LLM history analysis: separate from live device queries */
-async function readAnalysisStream(response, onEvent) {
+async function readAnalysisStream(response, onEvent, { handleErrors = false } = {}) {
   if (!response.body) throw new Error("분석 응답 스트림을 읽을 수 없습니다.");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -402,9 +411,9 @@ async function readAnalysisStream(response, onEvent) {
           .map(line => line.slice(6)).join("\n");
         if (!data) continue;
         const event = JSON.parse(data);
-        if (event.type === "error") throw new Error(event.message || "분석에 실패했습니다.");
+        if (event.type === "error" && !handleErrors) throw new Error(event.message || "분석에 실패했습니다.");
         onEvent(event);
-        if (event.type === "done") { finished = true; return; }
+        if (event.type === "done" || event.type === "error") { finished = true; return; }
       }
       if (done) break;
     }
@@ -480,8 +489,139 @@ function resetAnalysis(focusInput = false) {
 }
 $("analysis-reset").addEventListener("click", () => resetAnalysis(true));
 
+/* Agent conversation: page-memory only; each question is an independent request. */
+const AGENT_ERRORS = {
+  AGENT_LIMIT: "실행 한도에 도달했습니다. 장치나 기간을 좁혀 다시 질문하세요.",
+  AGENT_TIMEOUT: "분석 시간이 초과되었습니다. 장치나 기간을 좁혀 다시 질문하세요.",
+  TOOL_TIMEOUT: "기록 조회 시간이 초과되었습니다. 다시 시도하세요.",
+  DEVICE_NOT_FOUND: "등록된 장치를 찾을 수 없습니다. 장치 ID를 확인하세요.",
+  INVALID_ARGUMENT: "장치 ID와 조회 기간을 확인하세요.",
+  TOO_MUCH_DATA: "조회 자료가 많습니다. 기간이나 장치 수를 줄여 주세요.",
+};
+function agentError(code, message) { return AGENT_ERRORS[code] || toKo(code, message); }
+function agentTime(value) {
+  const date = new Date(value);
+  return value && !isNaN(date.getTime()) ? date.toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) + " (서울)" : "시각 미확인";
+}
+function agentProgress(text = "") {
+  if (text.includes("기다리")) return "다른 분석이 끝나기를 기다리는 중…";
+  if (text.includes("스마트폰")) return "스마트폰에 질의 중…";
+  if (text.includes("기록과") || text.includes("기록 조회")) return "기록 조회 중…";
+  if (text.includes("로컬 LLM") || text.includes("결과 정리")) return "결과 정리 중…";
+  return "분석 요청 처리 중…";
+}
+function renderAgentSources(container, sources) {
+  container.replaceChildren();
+  if (!sources.length) return;
+  const title = document.createElement("strong"); title.textContent = "조회 근거";
+  const list = document.createElement("ul");
+  for (const source of sources) {
+    const item = document.createElement("li");
+    if (source.tool === "get_devices") {
+      item.textContent = "장치 목록: " + (source.devices.map(d => `${d.device_id} (${d.connection_state === "online" ? "온라인" : "오프라인"})`).join(", ") || "등록 장치 없음");
+    } else if (source.tool === "request_visual_analysis") {
+      item.textContent = `${source.device_id} · 실시간 관찰 · 촬영 ${agentTime(source.capture_timestamp)} · 수신 ${agentTime(source.received_at)}`;
+      if (source.error_code) item.textContent += " · " + agentError(source.error_code);
+      if (source.same_capture_as) item.textContent += " · 같은 촬영 시각의 반복 결과로, 독립적인 확인 증거가 아닙니다.";
+    } else if (source.tool === "get_observation_history" || source.tool === "get_event_history") {
+      const label = source.tool === "get_event_history" ? "이벤트" : "관찰 기록";
+      item.textContent = `${source.device_id} · ${label} · ${agentTime(source.start_at)} ~ ${agentTime(source.end_at)} (종료 미포함) · ${source.count}건 · 서버 수신 시각 기준`;
+      if (source.truncated) item.textContent += " · 일부 자료만 조회됨";
+    } else { continue; }
+    list.appendChild(item);
+  }
+  container.append(title, list);
+}
+function finishAgentRun(run) {
+  if (agentRun !== run) return;
+  agentRun = null;
+  $("agent-send").disabled = false;
+  $("agent-cancel").hidden = true;
+  $("agent-messages").setAttribute("aria-busy", "false");
+}
+function stopAgent() {
+  const run = agentRun;
+  if (!run) return;
+  run.controller.abort();
+  run.status.textContent = "분석을 중지했습니다. 표시된 답변은 일부일 수 있으며, 이미 시작된 장치 분석은 계속될 수 있습니다.";
+  $("agent-status").textContent = "분석을 중지했습니다.";
+  finishAgentRun(run);
+}
+function resetAgent(focusInput = false) {
+  stopAgent();
+  $("agent-messages").querySelectorAll(".agent-exchange").forEach(node => node.remove());
+  $("agent-empty").hidden = false;
+  $("agent-form").reset();
+  $("agent-status").textContent = "";
+  $("agent-status").classList.remove("error");
+  if (focusInput) $("agent-prompt").focus();
+}
+$("agent-cancel").addEventListener("click", stopAgent);
+$("agent-clear").addEventListener("click", () => resetAgent(true));
+document.querySelectorAll("[data-agent-question]").forEach(button => button.addEventListener("click", () => {
+  $("agent-prompt").value = button.dataset.agentQuestion;
+  $("agent-prompt").focus();
+}));
+$("agent-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (agentRun) return;
+  const prompt = $("agent-prompt").value.trim();
+  if (!prompt) { $("agent-status").textContent = "장치와 기간을 포함한 질문을 입력하세요."; return; }
+  const exchange = document.createElement("article"); exchange.className = "agent-exchange";
+  const userLabel = document.createElement("h3"); userLabel.textContent = "질문";
+  const question = document.createElement("p"); question.className = "agent-question"; question.textContent = prompt;
+  const assistantLabel = document.createElement("h3"); assistantLabel.textContent = "현장눈";
+  const body = document.createElement("div"); body.className = "agent-answer md-body";
+  const status = document.createElement("p"); status.className = "agent-turn-status"; status.textContent = "분석 요청 처리 중…";
+  const sourceBox = document.createElement("div"); sourceBox.className = "agent-sources";
+  exchange.append(userLabel, question, assistantLabel, status, body, sourceBox);
+  const messages = $("agent-messages"); messages.appendChild(exchange);
+  const turns = messages.querySelectorAll(".agent-exchange");
+  if (turns.length > 10) turns[0].remove();
+  $("agent-empty").hidden = true;
+  $("agent-prompt").value = "";
+  const run = { controller: new AbortController(), status, answer: "", sources: [] };
+  agentRun = run;
+  $("agent-send").disabled = true; $("agent-cancel").hidden = false;
+  messages.setAttribute("aria-busy", "true");
+  $("agent-status").classList.remove("error"); $("agent-status").textContent = "분석 요청 처리 중…";
+  messages.scrollTop = messages.scrollHeight;
+  try {
+    const response = await fetch("/api/v1/agent", { method: "POST", headers: authHeaders(),
+      signal: run.controller.signal, body: JSON.stringify({ prompt, timezone: "Asia/Seoul" }) });
+    if (agentRun !== run) return;
+    if (response.status === 401 || response.status === 403) { showLogin(); return; }
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(agentError(error.error_code, error.message || "분석 요청을 처리하지 못했습니다."));
+    }
+    await readAnalysisStream(response, update => {
+      if (agentRun !== run || run.controller.signal.aborted) return;
+      if (Array.isArray(update.sources)) { run.sources = update.sources; renderAgentSources(sourceBox, run.sources); }
+      if (update.type === "status") status.textContent = agentProgress(update.text);
+      if (update.type === "delta") { run.answer += update.text || ""; body.innerHTML = mdLite(run.answer); }
+      if (update.type === "done") {
+        const histories = run.sources.filter(s => s.tool === "get_observation_history" || s.tool === "get_event_history");
+        const empty = histories.length && histories.every(s => s.count === 0) && !run.sources.some(s => s.tool === "request_visual_analysis" && s.status === "completed");
+        status.textContent = update.partial ? "일부 결과입니다. 확인하지 못한 범위와 불확실성을 확인하세요." : (empty ? "분석 완료 · 조회된 기록이 없습니다." : "분석 완료");
+      }
+      if (update.type === "error") {
+        status.classList.add("error");
+        status.textContent = (update.partial || run.answer ? "부분 답변 · " : "분석 실패 · ") + agentError(update.code, update.message);
+      }
+      $("agent-status").textContent = status.textContent;
+    }, { handleErrors: true });
+  } catch (error) {
+    if (agentRun !== run) return;
+    status.classList.add("error");
+    status.textContent = error instanceof TypeError ? "서버 연결에 실패했습니다. 다시 시도하세요." : error.message;
+    $("agent-status").textContent = status.textContent;
+  } finally { finishAgentRun(run); }
+});
+
 /* auth + boot */
 function showLogin() {
+  resetAgent();
   resetAnalysis();
   clearInterval(pollTimer); clearInterval(dashTimer);
   sessionStorage.removeItem("edge_admin_token");

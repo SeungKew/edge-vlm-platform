@@ -100,3 +100,33 @@ def test_json_only_contains_key_reference(tmp_path, monkeypatch) -> None:
     module = load_config_module()
     assert module.LOCAL_LLM_API_KEY == ""
     assert "synthetic-secret" not in path.read_text()
+
+
+@pytest.mark.parametrize("value,iterations,calls,seconds", [
+    ("4", 4, 4, 4), ("bad", 6, 12, 120), ("0", 1, 1, 1), ("100", 32, 64, 100),
+])
+def test_agent_environment_bounds(monkeypatch, value: str, iterations: int, calls: int, seconds: int) -> None:
+    for suffix in ("MAX_ITERATIONS", "MAX_TOOL_CALLS", "TIMEOUT_SEC", "LLM_TIMEOUT_SEC", "TOOL_TIMEOUT_SEC"):
+        monkeypatch.setenv("EDGE_VLM_AGENT_" + suffix, value)
+    module = load_config_module()
+    assert module.AGENT_MAX_ITERATIONS == iterations
+    assert module.AGENT_MAX_TOOL_CALLS == calls
+    assert module.AGENT_TIMEOUT_SEC == seconds
+    assert module.AGENT_LLM_TIMEOUT_SEC == (60 if value == "bad" else seconds)
+    assert module.AGENT_TOOL_TIMEOUT_SEC == (5 if value == "bad" else seconds)
+
+
+@pytest.mark.parametrize("field", ["tools", "tool_choice", "parallel_tool_calls"])
+def test_extra_body_cannot_override_agent_controls(tmp_path, monkeypatch, field: str) -> None:
+    path = write_settings(tmp_path, extra_body={field: "model-controlled"})
+    monkeypatch.setenv("EDGE_VLM_CONFIG_PATH", str(path))
+    assert load_config_module().LOCAL_LLM_CONFIG_ERROR
+
+
+@pytest.mark.parametrize("value,seconds,calls", [("bad", 60, 2), ("0", 1, 1), ("200", 120, 32), ("3", 3, 3)])
+def test_visual_environment_bounds(monkeypatch, value: str, seconds: int, calls: int) -> None:
+    monkeypatch.setenv("EDGE_VLM_AGENT_VISUAL_TIMEOUT_SEC", value)
+    monkeypatch.setenv("EDGE_VLM_AGENT_MAX_VISUAL_CALLS", value)
+    module = load_config_module()
+    assert module.AGENT_VISUAL_TIMEOUT_SEC == seconds
+    assert module.AGENT_MAX_VISUAL_CALLS == calls

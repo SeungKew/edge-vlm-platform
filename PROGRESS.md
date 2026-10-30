@@ -1,5 +1,105 @@
 # 진행 기록
 
+## 2026-10-30 — Agent 단계 6 회귀·안전성·실제 화면 및 운영 정리
+
+- 범위: Agent 단계1~6의 저장소 검증과 운영 문서 마무리. E-09~E-13, SRV-002/003/004/006, WEB-001/002/003, NFR-001/002/003/004/007/008/009/011. 새 production 기능·스케줄러·Job·브로커·프레임워크·의존성은 추가하지 않았다. 운영 서버/DB/장치/큐/토큰을 변경하지 않았다.
+- 기존 테스트와 요구사항을 대조하고 test_agent_acceptance.py 4건을 보강했다. 기록의 지시문 이후 모델이 SQL/스케줄 도구나 authorization 위조를 요청해도 실행하지 않고 원래 데이터·권한을 보존하며 장치 요청0회임을 확인했다. 두 실제 TestClient WS의 다른 device_id 응답과 완료 후 중복 결과가 기존 답변을 덮어쓰지 못함을 확인했다. 해당 focused 4건은 첫 실행에서 모두 통과했다.
+- 최종 자동 전체: `.venv/bin/python -m pytest server/tests/ -q --tb=short` → 254 passed, 1 warning (12.40s). 기존 Starlette TestClient/httpx deprecation 경고다. 실패/삭제/skip 테스트는 없다. `node --check web/app.js`, `node --check server/tests/browser/agent_ui.js`, `git diff --check` 통과.
+- 최종 UI: `.venv/bin/python server/tests/agent_ui_browser.py` → 실제 Chromium1280/390 각각39 passed, failures=[]. 합성 API/SSE로 알림/기존 보조 기능·상태/출처/부분 오류·HTML/UTF-8·취소/늦은 응답/인증 만료·메모리 대화·반응형을 확인했다. 실제 스피커 소리는 확인하지 않았다.
+- 신설 수락 실행기: `.venv/bin/python server/tests/live_agent_browser.py`. 실제 Chromium이 임시 단일-worker Uvicorn/FastAPI에 로그인하고 현재 HTML/CSS/JS·Agent API·SSE를 사용했다. 로컬 Qwen은 기존 JSON 설정을 재사용하고 사용자 제공 키는 비표시 getpass로 메모리에서만 전달했다. 운영 자격 정보 대신 임시 관리자/장치 토큰, 임시 SQLite, 합성 WS 장치2대와 합성 기록3건을 사용했다. 추가 모델 서버를 시작하지 않았다.
+- 실제 화면 연동 결과: history=관찰/이벤트 조회, 새 기기 요청0회, 지난1시간 관찰2건; current=phone001 request_visual_analysis1회; mixed=관찰 조회→request_visual_analysis1회; compare=get_devices→phone001/phone002 각각1회. 4건 모두 done/partial=false와 실제 UI 답변·출처 렌더링, request_id 및 종료 후 pending 정리를 확인했다. 종료 시 임시 서버/장치/브라우저를 정리했다. 화면 캡처 /tmp/edge-vlm-agent-live-acceptance.png를 직접 확인했다. 테스트와 브라우저는 필요한 네트워크/TestClient 환경 때문에 승인된 샌드박스 밖에서 실행했다.
+- docs/agent-acceptance.md에 최종 결과/조건, 요구사항별 자동화 근거, 화면 수락 절차, 비밀값 없는 env/단일-worker 실행 예시, 명시적 not run·제한·후속 항목을 작성했다. agent.md/README/implementation-plan.md에서 연결하고 README의 오래된 현재110 기준을 최종254 결과로 갱신했으며 이전 결과는 과거 기록으로 구분했다. 문서 수정 후 테스트를 반복하지 않았다.
+- 완료 구분: Agent 저장소 범위의 단계6 검증/문서 정리는 완료했다. 외부 Android event_code 생성/영속 큐2건 수정·재전송 ACK는 여전히 증거가 없다. 실제 Android/카메라/VLM, 이동통신/장시간/부하, 실제 TLS/WSS 및 트래픽 캡처, 스피커 소리 인수는 not run이다. M2 수동 항목과 외부 M5 게이트를 자동 완료하지 않았다.
+- 한계: 단일 관리자 전체 장치 권한, 사용자별 ACL/토큰 TTL/서버 로그아웃 폐기 API 없음. 모델 해석·현장명 선택·프롬프트 주입 완전 방어·프레임 독립성·시계 동기화는 보장하지 않는다. 장치 대기 중 공유 LLM 슬롯 보유, 이미 시작된 장치 추론/SQLite read thread 강제 취소 불가, UI 대화 메모리10건 정책은 유지한다. 상세 후속 항목은 수락 보고서에 남겼다. 기존 미추적 파일/단계1~5 변경은 보존했다.
+
+## 2026-10-30 — 재전송 이벤트의 event_code 실패 필드 확인
+
+- 사용자 새 상세 로그: `Payload validation failed: event.event_code must match [a-z][a-z0-9_]{0,63}`. hello 성공 뒤 큐 재전송 구간에서 최소 한 event의 event_code가 누락·비문자열·형식 불일치 중 하나로 거절된 것을 확인했다. 실제 event_code 값과 두 항목 각각의 상태는 아직 확인되지 않았다.
+- 프로토콜 §5.3 및 protocol.py 규칙은 첫 글자 영문 소문자, 나머지 영문 소문자/숫자/밑줄, 전체1~64자다. 예: smoke_suspected. 서버는 해당 규칙대로 동작하므로 수락 조건이나 코드를 변경하지 않았다. 외부 Android의 신규 이벤트 생성과 이미 저장된 미확인 큐 항목을 함께 확인해야 한다.
+- 앱 수정만으로 기존 영속 큐의 잘못된 값이 자동 변경되는지는 외부 구현에 따라 다르다. 실제 값 확인 없이 다른 이벤트 코드로 치환하거나 큐를 삭제하지 않았다. Android 구현/수정은 이 저장소 범위 밖이며 연동 조치는 미완료 상태다.
+- 이번 변경은 TASKS/PROGRESS 기록뿐이다. `git diff --check` 통과. Python·실제 장치 재검증: not run (코드 변경 없음). 직전250 passed는 이번 실행 결과가 아니다.
+
+## 2026-10-30 — hello 성공 후 큐 재전송 INVALID_PAYLOAD 진단
+
+- 사용자 신고: hello 성공→미확인 큐 2건 재전송 시작→Payload validation failed. 해당 문구는 main.py의 hello 이후 payload 검증에서만 반환되므로 인증/초기 envelope 실패와 구분했다. 읽기 전용 DB 점검에서는 phone001 online 및 정상 status(ready/idle) 수신을 확인했다. 실제 실패 payload는 확보하지 못했으므로 특정 필드/두 항목 모두 불량이라고 단정하지 않는다.
+- 대상: SRV-002, P-03/04/05, NFR-007 및 외부 장치 연동 진단. protocol.py의 기존 규칙을 payload_validation_issue()로 옮겨 한 곳에서 유지하고 validate_payload()는 기존 INVALID_PAYLOAD/None 반환을 보존했다. main.py는 같은 코드로 메시지 종류·필드·기대 규칙을 error_message에 붙이고 payload_rejected 로그에 장치/종류/message_id/실패 규칙만 기록한다. 수신 원문·필드 값·토큰·헤더는 포함하지 않는다. WS schema/수락 조건/ACK 정책은 유지했다.
+- TDD: 신규 test_payload_diagnostics.py 첫 실행23건 실패를 확인했다. 필드별 오류 진단22건과 큐 재전송 통합1건으로 같은 불량 message_id 반복의 INVALID_PAYLOAD/related_message_id/미저장·무ACK, 정상 이웃 항목의 저장·ACK, 로그 비밀/본문 마스킹을 검증했다. 오류를 없애려고 검증을 완화하거나 실제 큐를 지우지 않았다.
+- 최종 집중: `.venv/bin/python -m pytest server/tests/test_payload_diagnostics.py server/tests/test_m1_protocol.py server/tests/test_heartbeat.py -q --tb=short` → 56 passed, 1 warning (9.37s). 전체: `.venv/bin/python -m pytest server/tests/ -q --tb=short` → 250 passed, 1 warning (11.85s). 기존 Starlette/httpx deprecation 경고다. TestClient 환경 문제로 승인된 샌드박스 밖에서 timeout60으로 실행했다. `git diff --check` 통과.
+- README에 큐 재전송 진단·필드 요구사항·related_message_id 확인 절차를 추가했다. 기존 단계 1~5 변경을 보존했으며 단계 6 작업은 미진행이다.
+- 미해결/not run: 운영 서버 재시작·스마트폰 재접속·실제 큐 payload/상세 오류 확인은 not run. 진단 기능은 완료했으나 외부 스마트폰의 실제 규격 불일치 원인과 클라이언트 수정은 아직 미확정이다. 재시작 후 새 error_message(실패 필드 포함)와 related_message_id를 확인해야 한다. 운영 DB/장치 큐/토큰은 변경하지 않았다.
+
+## 2026-10-30 — “1번 현장 현재 확인” 도구 미실행 수정
+
+- 사용자 신고: 같은 현재 확인 질문이 여러 번 중 한 번만 장치 분석을 반환했다. SRV-003/006, WEB-003, E-13에 해당한다. 단계 6 작업은 진행하지 않았다.
+- 읽기 전용 DB 점검에서 phone001 online/name 빈 값, phone002 offline/name 빈 값, 장치 질의 completed 1건만 확인했다. 운영 DB의 이름/토큰/질의 상태는 변경하지 않고 질문·답변 원문도 읽거나 출력하지 않았다. 기존 코드는 현장 번호 해석과 도구 실행을 모델에 맡겨 get_devices만 조회해도 정상 done을 반환했다.
+- 실제 Qwen 재현: 운영 DB 대신 같은 빈 이름/온라인 상태의 메모리 DB와 RespondingSocket을 사용했다. `.venv/bin/python /tmp/edge-vlm-current-repro.py` (키 getpass 비표시 입력)로 정확한 신고 문장을 4회 반복했다. 수정 전 get_devices만 조회한 done 3회, 실제 VLM 도구 호출 1회로 1/4를 재현했다. 수정 후 4회 모두 phone001에 request_visual_analysis 1회씩 전송하고 done을 확인했다. 키는 메모리에서만 사용했다.
+- agent.py: 제한된 단일 긍정 현재 상황/사진/화면 명령에 대해 실제 인증된 등록 목록에서 정확한 ID·고유 이름 우선, N번은 등록 phoneNNN과 유일한 숫자 대응일 때만 해석한다. 확인된 ID만 신뢰된 지시에 추가하고 native tool_choice 및 device_id enum으로 요청하며 서버가 실제 인자를 다시 검증한다. 실행 후에는 tool_choice=none으로 답변 생성만 수행한다. 실행하지 않은 텍스트/목록 조회를 정상 완료로 보이지 않게 LIVE_QUERY_NOT_EXECUTED로 종료한다. 다른 장치로 바꾸거나 오프라인 대상을 온라인 장치로 대체하지 않는다.
+- 과거/복합/비교/부정문은 기존 native 루프를 유지한다. 초기 구현의 무조건적인 사전 get_devices 조회가 기존 비허용 도구 테스트 6건을 실패시켜 조사 후, 좁은 현재 확인 문장에만 사전 조회하도록 수정했다. 실패 테스트를 삭제하거나 생략하지 않았다. 기존 WS fresh_frame·ACK/상태·busy/offline·전체 한도·권한·DB 스키마는 유지한다.
+- TDD: 신규 test_agent_current_target.py의 13건 실패를 먼저 확인했고 목록-only 및 offline 비대체를 보강해 최종15건으로 검증했다. 집중 `.venv/bin/python -m pytest server/tests/test_agent_current_target.py server/tests/test_agent.py server/tests/test_agent_multistep.py server/tests/test_visual_queries.py -q --tb=short` → 75 passed, 1 warning (1.45s). 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → 227 passed, 1 warning (11.81s). 기존 Starlette/httpx deprecation 경고다. TestClient 환경 문제로 승인된 샌드박스 밖에서 timeout60으로 실행했다. `git diff --check` 통과.
+- 문서: decisions.md E-13 및 agent.md에 번호 해석·실시간 실행/완료 조건을 기록했다. 변경은 agent.py, 신규 회귀 테스트, 관련 문서/작업 기록이며 기존 단계 1~5 변경을 보존했다.
+- not run/적용: 운영 서버 재시작, 실제 Android/카메라/VLM 장치 재질의, 브라우저 재검증은 not run. 실제 Qwen+Mock 장치 반복 결과는 운영 기기의 성공 보장이 아니다. 현재 실행 중인 서버는 모듈을 다시 로딩해야 수정이 반영되므로 기존 환경변수로 재시작해야 한다. 실제 장치의 busy/offline/timeout은 이후에도 명시적 오류로 처리한다.
+
+## 2026-10-30 — Agent 단계 5 단일 자연어 입력 UI
+
+- 범위: E-12, WEB-001/002/003, NFR-008/011. 기존 장치/알림 아래 Agent 질문·대화 내역·예시4개·전송/중지/대화 지우기를 추가했다. 기존 기간 분석/장치 직접 질의는 접을 수 있는 보조 영역에 보존했다. 서버/DB/REST/WS 계약 및 의존성은 변경하지 않았으며 단계 6 종합 검증·운영 정리는 진행하지 않았다.
+- web/app.js는 기존 SSE 파서에 선택적 error 이벤트 전달을 추가해 Agent에서 partial 답변/sources를 보존한다. 기존 분석 호출의 오류 동작은 유지한다. 기존 mdLite와 textContent로 질문/답변/출처를 표시하고 서울 기준 기간·촬영/수신 시각·자료 부족·오프라인·한도/기한·부분 결과를 안내한다. 진행 상태는 기록 조회/스마트폰 질의/결과 정리로 표시한다.
+- 대화 표시는 페이지 메모리의 최근10개 질문이며 새로고침/로그아웃/인증 만료 시 지운다. 질문별 독립 요청으로 이전 대화를 서버에 자동 전달하지 않으며 대화 원문을 브라우저 저장소에 저장하지 않는다. 기존 queries 감사 이력과 보조 질의 request_id 복구는 유지한다. 중지/지우기 후 즉시 재질의하며 이전 응답과 늦은 인증 오류가 새 요청/로그인 상태를 덮어쓰지 않도록 소유권 검사를 넣었다.
+- UI: HTML의 중복 alarm-btn ID를 제거하고 CSS/JS 캐시 버전을 갱신했다. 모바일 버튼 줄바꿈을 막고, ResizeObserver로 critical 배너 높이를 반영해 스크롤 중 상단 상태바가 가려지지 않도록 했다. 실제 데스크톱/모바일 캡처에서 배치를 확인했다.
+- 검증 도구: server/tests/agent_ui_browser.py + server/tests/browser/agent_ui.js. 실제 현재 HTML/CSS/JS를 격리 Chromium에 주입하고 합성 API/SSE로 입력/중복 방지/예시/진행/출처/UTF-8 바이트 분할/HTML 실행 방지/부분 오류/자료 없음/장치 미지정/잘린 스트림/중지·늦은 응답/인증 만료·로그아웃/10개 상한·저장소 무저장/알림/기존 보조 입력/반응형을 검사한다. 테스트 스크립트는 /static 밖에 두었다. 추가 패키지는 설치하지 않았다.
+- 초기 브라우저 실행은 Snap 디버그 포트/종료 권한 및 고정 포트 충돌로 실패했다. 실패를 숨기지 않고 기존 캐시의 headless Chromium·격리 프로필·동적 포트로 해결했다. 테스트 하네스는 구현 전에 작성했지만 초기 실행은 환경 오류여서 UI 부재의 실행 증거로 간주하지 않았다. 화면 검토에서 발견한 모바일 버튼/배너 겹침 보완 후 최종 검사를 완료했다.
+- 최종 검증: `node --check web/app.js`, `node --check server/tests/browser/agent_ui.js`, `git diff --check` 통과. `.venv/bin/python server/tests/agent_ui_browser.py` → 1280px 39 passed / 390px 39 passed, failures=[]. 캡처: /tmp/edge-vlm-agent-ui-{1280,390}.png 및 focused 버전.
+- 관련 회귀: `.venv/bin/python -m pytest server/tests/test_m2_web.py server/tests/test_m2_dashboard.py server/tests/test_m2_admin_history.py server/tests/test_agent.py server/tests/test_analysis.py -q --tb=short` → 80 passed, 1 warning (1.80s). 기존 Starlette/httpx deprecation 경고다. TestClient/Chromium은 승인된 샌드박스 밖에서 실행했다. UI만 변경했으므로 영향별 정책에 따라 전체 Python suite는 not run; 직전 단계 기록212 passed와 구분한다.
+- 문서: README UI 변경 기록, docs/agent.md의 화면 사용법·메모리/새로고침 정책·검증 명령, E-12 결정을 갱신했다. 기존 단계1~4 변경과 미추적 파일을 보존했다.
+- not run/한계: 이번 단계의 실제 LLM/운영 서버/외부 Android·카메라·VLM/현장 시험은 not run. 브라우저 검증은 실제 Chromium+합성 응답이며 운영 환경 전체 통합 검증이 아니다. 이전 대화 참조는 지원하지 않으며 각 질문에 장치/기간이 필요하다. 클라이언트 중지는 이미 시작된 장치 추론 자체를 취소하지 않는다. 사용자별 ACL은 기존 단일 관리자 정책 그대로다.
+
+## 2026-10-30 — Agent 단계 4 다단계 조회·비교 및 부분 답변
+
+- 범위: E-11, SRV-003/004/006, NFR-004/007/011. 기존 native Agent와 조회/WS 질의 도구를 재사용했다. 기존 REST/WS·DB 스키마·웹 화면은 유지하며 단계 5 UI 통합, 예약/Job, 외부 Android/VLM 구현은 미진행이다.
+- server/app/agent.py의 시스템 지시를 보강했다. 과거→현재 확인 순서, 기록만으로 답할 때 VLM 생략, 장치 name/ID 기반 비교, 어제 15~18시 시간순 정리, 관찰/해석·보이지 않음/존재하지 않음 구분, 검증되지 않은 확률 및 프레임 독립성 제한을 명시한다. 기본 반복6/전체120초는 유지하고 VLM 기본 시도 수를 1→2로 변경했다. 기존 명시 환경변수는 우선하므로 값이 1인 배포는 변경·재시작이 필요하다.
+- 한도/기한/상위 LLM 장애 시 추가 LLM 호출 없이 실제 확보된 도구 원문으로 제한된 부분 답변을 delta로 제공한다. 이력은 중복 DB 기록을 제외한 시간순 앞20건/각400자, VLM 원문은 각1000자로 생략을 명시하며, 장치·기간·최신 촬영 시각·불확실성을 함께 제공한다. 기존 error 종결/code/message/sources를 유지하고 partial을 추가했다. 정상 생성된 답변도 일부 장치 실패/자료 잘림이면 done.partial=true다. 명시적 취소/권한 철회에는 부분 자료를 추가 공개하지 않는다.
+- 요청 중 (장치ID, UTC 정규화 촬영시각)을 추적해 같은 촬영 시각의 live 결과에 same_capture_as/independent_confirmation=false/evidence_note를 role=tool로 전달하고 sources 및 답변에 독립 증거가 아님을 표시한다. 이력 촬영 시각과도 비교하며 서로 다른 장치는 별도로 취급한다. 기존 fresh_frame 전송을 재사용하고 프레임 해시나 이미지 업로드는 추가하지 않았다.
+- TDD: 신규 다단계 테스트 첫 실행에서 7 failed/2 passed로 기본1회 한도, 부분 답변 부재, 촬영 중복 미표시를 확인했다. 이후 초과 도구 시도를 알기 위한 두 번째 LLM 응답까지 허용하는 올바른 기대치로 테스트를 수정했다(한도 감지 후 추가 호출 금지는 유지). 신규 test_agent_multistep.py 15건으로 A/B/C·도구 순서·VLM 무호출·3번째 VLM/7번째 LLM 금지·한도/timeout/장애의 부분 답변·오프라인 현장 누락·오프셋이 다른 동일 촬영 시각·권한 철회·명시적 취소·전체 기한 후 정리를 검증했다. 기존 실시간 한도 테스트는 명시적인 1회 설정과 새 error/partial 종결에 맞췄고 설정 fallback 기대값을 2로 변경했다.
+- 최종 집중: `.venv/bin/python -m pytest server/tests/test_agent_multistep.py server/tests/test_agent.py server/tests/test_visual_queries.py server/tests/test_llm_config.py -q --tb=short` → 90 passed, 1 warning (1.66s). 전체: `.venv/bin/python -m pytest server/tests/ -q --tb=short` → 212 passed, 1 warning (12.04s). 기존 Starlette/httpx deprecation 경고다. TestClient 환경 문제를 피하기 위해 승인된 샌드박스 밖에서 timeout60으로 실행했다. `git diff --check` 통과.
+- 실제 로컬 Qwen 검증: `.venv/bin/python /tmp/edge-vlm-agent-multistep-live.py`에서 기존 키를 getpass 비표시·메모리로만 사용했다. 운영 DB 대신 합성 이력, 현재 기준2026-10-30 12:00 Asia/Seoul, 자동 응답 Mock 소켓을 사용했다. A: get_devices→get_event_history→get_observation_history→request_visual_analysis(1회), B: get_devices→각 phone001/phone002 request_visual_analysis(2회), C: get_devices→각 장치 event/report 기간 조회(VLM0회), 모두 done·pending 정리·출처를 확인했다. C는 2026-10-29 15:00~18:00의 2건을 선택하고 종료 시각 기록을 제외했으며 새 queries가 생성되지 않았다. 실제 하드웨어/VLM이 아닌 합성 장치 결과다.
+- 문서: docs/decisions.md E-11, docs/agent.md의 partial SSE/시나리오/중복 촬영/한도·한계 및 .env.example 기본값을 갱신했다. 키는 파일·로그에 저장하지 않았다. 기존 단계 1~3 작업과 미추적 파일은 보존했다.
+- not run/한계: 실제 브라우저·외부 Android/카메라/VLM/현장 시험은 not run. 사용자별 ACL은 기존 단일 관리자 정책 그대로다. native 모델의 질문 해석과 도구 선택 정확성은 보장하지 않으며 실제 출처와 함께 확인해야 한다. 서로 다른 촬영 시각도 다른 프레임임을 검증하지 못한다. 공유 LLM 슬롯 보유와 장치 추론 취소 불가는 단계 3과 같다. 운영 적용은 설정 export 후 서버 재시작이 필요하다.
+
+## 2026-10-30 — Agent 단계 3 실시간 VLM 질의 도구
+
+- 범위: E-10, SRV-003/006, P-06~P-10/P-13~P-15, NFR-003/004/007/009. 사용자 요청에 따라 request_visual_analysis(device_id,prompt)를 Agent에 등록했다. 단계 4 시나리오·UI 통합·스케줄러·외부 Android/VLM 재구현은 미진행이다.
+- server/app/queries.py의 QueryService로 기존 REST 질의의 DB 생성·UUID·build_query·WS 전송을 추출해 재사용했다. 기존 /ws/v1/devices/{device_id}, query/query_result 스키마, REST 202/1초 폴링 응답 및 P-14 장치 DEVICE_BUSY 계약은 유지한다. Agent는 진행 중인 관리자/Agent 질의가 있으면 새 요청을 보내지 않는다. 발송 예약은 같은 asyncio.Lock에서 처리하고 소켓 전송 중 전역 잠금을 보유하지 않는다.
+- VisualAnalysisTool은 기존 관리자 인증과 VisualAnalysisArgs 스키마를 강제한다. 질문·장치·요청 ID·답변·촬영 시각·추론 시간·수신 시각·오류를 JSON으로 반환한다. 촬영 메타데이터는 Agent 대기 중 메모리에만 보존하며 완료/오류/timeout/취소 시 정리한다. DB 스키마와 기존 GET /queries 응답은 변경하지 않았다.
+- main.py의 결과 수신은 기존 DB terminal 전이 후 metadata를 전달한다. request_id/device_id 및 현재 활성 소켓 확인, 수신 시 만료 sweep으로 늦은 결과와 교체된 소켓의 응답을 무시한다. Agent 취소/전체 기한은 로컬 요청 failed/INTERNAL_ERROR로 종결하고 재전송하지 않는다. 장치 추론 자체를 취소하는 프로토콜은 추가하지 않았다.
+- Agent의 native 도구 목록·시스템 안내·출처 형식에 실시간 도구를 추가했다. 현재 장치 확인 후 단일 온라인 장치 선택 또는 장치 선택 안내를 지시한다. 촬영 시각을 출처에 표시하고 실시간 실패 및 다른 관찰 근거가 없는 경우 현재 상황을 확정하지 않는다. 독립 설정 EDGE_VLM_AGENT_VISUAL_TIMEOUT_SEC(기본60,1~120), EDGE_VLM_AGENT_MAX_VISUAL_CALLS(기본1,1~32)를 추가했다. 전체 Agent 기한(기본120초)도 유지한다.
+- TDD: test_visual_queries.py가 신규 queries 모듈 부재로 collection 실패하는 것을 먼저 확인했다. 신규 17건은 정상/인자/권한/오프라인/동시 진행/두 장치 역순 응답/실패/지연/취소/정리/오래된 소켓/만료/발송 실패/전체 기한/VLM 횟수 한도 및 Mock native LLM→실제 FastAPI WS→최종 답변을 검증한다. 기존 Agent 화이트리스트 테스트는 새 허용 도구와 비허용 재부팅 도구로 갱신했고 설정 경계 4건을 추가했다.
+- 최종 집중: `.venv/bin/python -m pytest server/tests/test_visual_queries.py server/tests/test_agent.py server/tests/test_m1_protocol.py server/tests/test_llm_config.py -q` → 95 passed, 1 warning (10.38s). 전체: `.venv/bin/python -m pytest server/tests/ -q` → 197 passed, 1 warning (12.15s). 기존 Starlette/httpx deprecation 경고다. TestClient 환경 문제를 피하기 위해 승인된 샌드박스 밖에서 timeout 60으로 실행했다. `git diff --check` 통과.
+- 실제 로컬 LLM 결합 검증: `.venv/bin/python /tmp/edge-vlm-agent-visual-live.py`로 사용자 제공 키를 getpass 비표시·메모리에서만 사용했다. 임시 DB/합성 phone001 및 Mock WS 장치로 두 질문을 시험했다. 명시 장치 현재 확인→request_visual_analysis, 장치 없는 사람 유무→get_devices→request_visual_analysis, 모두 실제 Qwen native tool_calls·기존 query/ack/query_result·촬영 시각·정상 done·pending 정리를 확인했다. 운영 DB나 운영 장치에 요청하지 않았으며 키를 저장하지 않았다.
+- 문서: E-10, docs/agent.md, .env.example에 공유 발송/결과 스키마/한도/취소/운영 한계를 기록했다. 실제 브라우저 화면, 외부 Android/카메라/실제 VLM 프레임/현장 시험: not run. 실제 Qwen+Mock WS 성공은 외부 장치 검증 완료를 의미하지 않는다.
+- 알려진 제한: 기존 단일 관리자 권한 정책 유지. 취소 후 장치 추론은 계속될 수 있으나 로컬 결과는 종결·무시된다. 실시간 촬영 metadata는 영속하지 않는다. Agent는 장치 대기 중에도 기존 공유 LLM 슬롯을 보유한다. 기존 단계 1/2 변경과 미추적 파일은 보존했다.
+
+## 2026-10-30 — Agent 단계 2 읽기 전용 native Tool Calling
+
+- 범위: E-09, SRV-004/006, WEB-003 확장, NFR-001/002/007/011. 사용자 요청에 따라 별도 POST /api/v1/agent와 AgentService를 구현했다. 기존 기간 분석/장치 API·WebSocket·웹 화면·DB 스키마를 유지했다. Agent 단계 3, 스마트폰 질의, UI 통합, 예약/Job은 미진행이다.
+- native 선행 검사: 최초 환경 키 미설정, 샌드박스 안 ConnectError, 밖 /v1/models 401을 확인했다. 사용자 제공 키를 비표시 getpass로 받아 메모리에서만 사용한 뒤 설정 모델 존재 및 native get_devices tool_calls/finish_reason=tool_calls, assistant 메시지→role=tool→후속 최종 stop 응답을 확인했다. 키를 파일·환경 템플릿·로그에 저장하지 않았다.
+- server/app/agent.py: 기존 analysis.new_client 및 AnalysisService.lock 재사용. 허용 읽기 도구 3개와 Pydantic 인자 검증, native tool_call_id 연계, 잘못된 도구/인자 거절, 요청별 messages/출처 분리, 빈 근거·빈 이력 안내, 서버 구성 출처와 관찰/수신 시각 표시. 도구 자료는 tool role로만 전달하며 신뢰할 수 없는 자료임을 system에 명시한다. 문자열 파싱으로 함수 실행하지 않는다.
+- config.py의 시작 시 환경변수로 반복 6/도구 12/전체 120초/LLM 개별 60초/도구 개별 5초 기본 한도. 대기를 포함한 전체 기한, 누적 messages+tools 바이트 제한, 취소 후 공유 슬롯 해제를 구현했다. llm_config.py는 extra_body가 tools/tool_choice/parallel_tool_calls를 덮어쓰지 못하게 했다. 로그에는 요청 ID·반복·허용 도구명·결과 코드·소요 시간만 남긴다.
+- TDD: 신규 agent 모듈 부재로 collection 실패를 먼저 확인했다. 신규 test_agent.py 28건과 설정 테스트 7건을 추가했다. native 연쇄·출처·빈 기록·인자/화이트리스트·인증·한도·개별/전체 timeout·취소·대기·요청 분리·공유 슬롯 직렬화·누적 컨텍스트·오류 마스킹·로그·별도 API를 검증한다.
+- 최종 집중: `.venv/bin/python -m pytest server/tests/test_agent.py server/tests/test_agent_tools.py server/tests/test_analysis.py server/tests/test_llm_config.py -q` → 114 passed, 1 warning (1.12s). 전체: `.venv/bin/python -m pytest server/tests/ -q` → 176 passed, 1 warning (10.78s). 기존 Starlette/httpx deprecation 경고이며 TestClient 환경 문제 때문에 승인된 샌드박스 밖에서 timeout 60으로 실행했다. `git diff --check` 통과.
+- 실제 Qwen 서비스 검증: 운영 DB 대신 메모리 DB, 합성 phone001 1대 online + 관찰 2건 + 이벤트 1건, 기준 2026-10-30 12:00 Asia/Seoul로 고정했다. 접속 장치 수→get_devices, 지난 1시간 변화→get_observation_history(2건)+get_event_history(0건), 오늘 중요 이벤트→get_devices+get_event_history(1건), 모두 done 및 답변의 장치 ID·출처를 확인했다. queries 0건으로 스마트폰 요청이 없음을 확인했다. 임시 재현 스크립트: `.venv/bin/python /tmp/edge-vlm-agent-live-check.py` (키 비표시 입력 필요). Mock 결과와 별개인 실제 로컬 서버 결과다.
+- 문서: E-09 및 docs/agent.md에 API/SSE·설정·한계·검증 절차를 기록하고 .env.example에 비밀 없는 Agent 한도를 추가했다. docs/agent-tools.md에서 단계 2 문서를 연결했다. 운영 서버에서는 기존 키 환경변수를 별도로 export한 뒤 재시작해야 하며 이번 검증은 실행 중인 운영 프로세스의 환경을 바꾸지 않았다.
+- 한계/not run: 실제 브라우저/UI 통합 및 외부 Android/VLM 연동은 not run. 사용자별 ACL은 기존 단일 관리자 정책 그대로다. SQLite 읽기 thread는 취소 후 강제 종료하지 못하지만 응답은 버리고 후속 LLM 호출을 중단한다. 모델의 해석 정확성과 프롬프트 주입 완전 방어를 보장하지 않으며 실제 출처와 불확실성을 함께 확인해야 한다. 기존 미추적 파일과 단계 1 변경은 보존했다.
+
+## 2026-10-30 — Agent 단계 1 읽기 전용 조회 도구
+
+- 대상: docs/codex_edge_vlm_agent_prompts.md 단계 1, SRV-004/006, NFR-001/002/007. 기존 WS/REST/UI·설정·DB 스키마를 유지했다. 단계 2, LLM Tool Calling, 실시간 장치 질의, 예약/Job은 구현하지 않았다.
+- 신설 server/app/agent_tools.py: AgentTools.get_devices/get_observation_history/get_event_history, Pydantic 입력·출력 JSON 스키마, 안전한 ToolError. 타임존 포함 ISO 문자열·장치 ID·정수 limit 검증, 최대 31일/200건/96,000바이트, limit+1 초과 감지와 truncated 표시, 수신 시간 [start,end) 순서 및 자료 출처를 제공한다. 빈 결과는 성공, 오프라인 장치 이력도 조회한다. 오늘/어제는 Asia/Seoul 자정 경계로 결정적으로 변환한다.
+- Database.reports_between에 선택적 장치/종류 SQL 필터를 추가했다. 기존 기본 호출은 전체 장치 report/event 조회를 유지한다. auth.validate_admin으로 기존 인증 본문을 추출해 REST와 Tool에서 공유하며 매 호출 검사한다. 현재 단일 관리자는 모든 장치 접근 가능하며 사용자별 ACL을 신설하지 않았다. 인증은 모델 인자 스키마에서 제외했다.
+- 신규 test_agent_tools.py 31건: 장치/종류 필터와 limit 적용 순서, 시작 포함·종료 제외·다른 오프셋·시간순, 출처 및 비밀/추가 payload 제외, 빈/오프라인/미등록, 잘못된 인자, 무인증/오류·폐기 토큰, 명시적 개발 인증 생략, 건수/UTF-8 바이트 한도, 서울 상대 날짜를 검증했다. 구현 전 신규 모듈 부재로 collection 실패를 먼저 확인했다.
+- 검증: `.venv/bin/python -m pytest server/tests/test_agent_tools.py server/tests/test_analysis.py -q` → 60 passed, 1 warning (0.89s). `.venv/bin/python -m pytest server/tests/ -q` → 141 passed, 1 warning (10.83s). 기존 Starlette/httpx deprecation 경고다. `git diff --check` 통과.
+- 실행 환경: 샌드박스 내 첫 집중 실행은 신규 29건 후 기존 TestClient 단계에서 멈춰 중단했다. 신규 Tool 단독은 29건 통과했다. 이후 경계/스키마 테스트 2건을 추가한 최종 집중·전체 실행은 승인된 샌드박스 밖에서 timeout 60으로 완료했다. 실패 테스트를 삭제하거나 생략하지 않았다.
+- 사용법·스키마·오류·운영 경계를 docs/agent-tools.md에 기록했다. 한도 초과 시 결과를 완전한 기간 자료로 취급하면 안 된다. last_seen_at은 기존 연결 종료에서도 갱신되므로 촬영/관찰 시각과 구분한다.
+- not run: 실제 LLM/native Tool Calling, 실제 브라우저, 외부 Android/VLM 연동. 이번 단계는 네트워크를 호출하지 않는 내부 조회 계층이며 다음 단계의 검증은 미완료다. 기존 미추적 AGENTS.md_old와 프롬프트 문서는 보존했다.
+
 ## 2026-10-29 — 변경 영향에 따른 테스트 규모 조정
 
 - 사용자 지시에 따라 AGENTS.md의 “모든 변경 후 전체 테스트” 규칙과 TDD 항목을 수정했다. 문서, 단순 UI, UI 동작, 독립 기능/설정값, 공통·고위험 변경으로 검증 범위를 구분했다. README 및 구현 계획도 같은 기준으로 연결했다.

@@ -7,7 +7,6 @@ import logging
 import re
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -17,6 +16,8 @@ from . import auth, config, protocol
 from .connections import ConnectionManager
 from .db import Database, utcnow_iso
 from .analysis import AnalysisError, AnalysisRequest, AnalysisService, validate_configuration
+from .agent import AgentService
+from .queries import QueryError, QueryService
 
 log = logging.getLogger("edge-vlm")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -25,7 +26,9 @@ DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 db: Database | None = None
 manager = ConnectionManager()
+query_service = QueryService(manager)
 analysis_service = AnalysisService()
+agent_service = AgentService(analysis_service.lock, query_service)
 _sweeper_task: asyncio.Task | None = None
 
 
@@ -143,25 +146,11 @@ async def create_query(device_id: str, body: dict):
     timeout_sec = body.get("timeout_sec", config.QUERY_TIMEOUT_DEFAULT_SEC)
     if not isinstance(timeout_sec, int) or isinstance(timeout_sec, bool) or not 1 <= timeout_sec <= 120:
         return JSONResponse(status_code=422, content={"error_code": "INVALID_PAYLOAD", "message": "timeout_sec must be 1..120"})
-    store = get_db()
-    if store.get_device(device_id) is None:
-        return JSONResponse(status_code=404, content={"error_code": "DEVICE_OFFLINE", "message": "Unknown device"})
-    ws = await manager.get(device_id)  # hello-completed only (SS7.1)
-    if ws is None:
-        return JSONResponse(status_code=409, content={"error_code": "DEVICE_OFFLINE", "message": "Device offline"})
-    request_id = str(uuid.uuid4())
-    expires_at = (datetime.now(timezone.utc) + timedelta(seconds=timeout_sec)).isoformat()
-    store.create_query(request_id, device_id, prompt, expires_at)
-    qmsg = protocol.build_query(device_id, request_id, prompt, timeout_sec, expires_at)
     try:
-        await ws.send_text(json.dumps(qmsg, ensure_ascii=False))
-    except Exception:
-        log.warning("query send failed device=%s request=%s", device_id, request_id)
-        store.finish_query(request_id, "failed", None, "DEVICE_OFFLINE")
-        return JSONResponse(status_code=409, content={"error_code": "DEVICE_OFFLINE", "message": "Device offline"})
-    log.info("query created device=%s request=%s", device_id, request_id)
-    row = store.get_query(request_id)
-    return {"request_id": request_id, "device_id": device_id, "status": row["status"], "created_at": row["created_at"]}
+        row = await query_service.submit(get_db(), device_id, prompt, timeout_sec)
+    except QueryError as exc:
+        return JSONResponse(status_code=exc.status_code, content={"error_code": exc.code, "message": exc.message})
+    return {key: row[key] for key in ("request_id", "device_id", "status", "created_at")}
 
 
 @app.get("/api/v1/queries/{request_id}", dependencies=[Depends(auth.require_admin)])
@@ -191,6 +180,16 @@ async def analyze_history(body: AnalysisRequest) -> StreamingResponse | JSONResp
     except AnalysisError as exc:
         return JSONResponse(status_code=503, content={"error_code": exc.code, "message": exc.message})
     return StreamingResponse(analysis_service.events(get_db(), body), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/v1/agent", dependencies=[Depends(auth.require_admin)], response_model=None)
+async def run_agent(body: AnalysisRequest, authorization: str | None = Header(default=None)) -> StreamingResponse | JSONResponse:
+    try:
+        validate_configuration()
+    except AnalysisError as exc:
+        return JSONResponse(status_code=503, content={"error_code": exc.code, "message": exc.message})
+    return StreamingResponse(agent_service.events(get_db(), body, authorization), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
@@ -331,10 +330,12 @@ async def device_ws(websocket: WebSocket, device_id: str):
                     json.dumps(protocol.build_error(device_id, "INVALID_PAYLOAD", f"Unexpected type {mtype}", msg["message_id"], msg["request_id"]))
                 )
                 continue
-            perr = protocol.validate_payload(mtype, msg["payload"])
-            if perr is not None:
+            issue = protocol.payload_validation_issue(mtype, msg["payload"])
+            if issue is not None:
+                log.warning("payload_rejected device=%s type=%s message=%s issue=%s",
+                            device_id, mtype, msg["message_id"], issue)
                 await websocket.send_text(
-                    json.dumps(protocol.build_error(device_id, perr, "Payload validation failed", msg["message_id"], msg["request_id"]))
+                    json.dumps(protocol.build_error(device_id, "INVALID_PAYLOAD", "Payload validation failed: " + issue, msg["message_id"], msg["request_id"]))
                 )
                 continue
             await _handle_device_message(device_id, websocket, msg)
@@ -343,6 +344,8 @@ async def device_ws(websocket: WebSocket, device_id: str):
 
 
 async def _handle_device_message(device_id: str, ws: WebSocket, msg: dict) -> None:
+    if not await manager.is_ready(device_id, ws):
+        return  # a replaced connection cannot finish the new connection's query
     store = get_db()
     mtype = msg["type"]
     store.touch(device_id)
@@ -369,10 +372,12 @@ async def _handle_device_message(device_id: str, ws: WebSocket, msg: dict) -> No
         if q is None or q["device_id"] != device_id:
             return
         p = msg["payload"]
+        store.sweep_timeouts()  # reject results after expires_at even between sweeps
         if p["status"] == "success":
             done = store.finish_query(rid, "completed", p["answer"], None)
         else:
             done = store.finish_query(rid, "failed", None, p["error_code"])
         if done:
+            query_service.record_result(device_id, rid, p, utcnow_iso())
             log.info("query finished device=%s request=%s status=%s", device_id, rid, p["status"])
         # else: late result after terminal state -> ignored (NFR-004)
