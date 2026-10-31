@@ -25,7 +25,7 @@ class PeriodicMonitor:
         self.queries = queries
         self.evaluator = ConditionEvaluator(store, llm_lock=llm_lock)
         self.jobs = MonitorService(store)
-        self.timeout_sec = config.QUERY_TIMEOUT_DEFAULT_SEC if timeout_sec is None else timeout_sec
+        self.timeout_sec = config.MONITOR_QUERY_TIMEOUT_SEC if timeout_sec is None else timeout_sec
         self.scheduler: AsyncIOScheduler | None = None
         self.tasks: dict[str, asyncio.Task] = {}
         self.closing = False
@@ -105,7 +105,7 @@ class PeriodicMonitor:
                 " JOIN monitor_jobs j ON j.job_id=c.job_id WHERE c.status='ready' ORDER BY c.started_at LIMIT 32").fetchall()
         for entry in ready:
             check = dict(entry)
-            if check["device_id"] not in self.tasks and len(self.tasks) < 4:
+            if check["device_id"] not in self.tasks and len(self.tasks) < config.MONITOR_MAX_CONCURRENT:
                 self.tasks[check["device_id"]] = asyncio.create_task(self._retry(check), name="monitor-check-retry")
         with _lock:
             due = self.store.conn.execute(
@@ -128,7 +128,7 @@ class PeriodicMonitor:
                     " VALUES (?,?,?,?,?,?,?)", tuple(check.values()))
             check.update(device_id=row["device_id"], owner_id=row["owner_id"], condition_text=row["condition_text"],
                          expires_at=row["expires_at"])
-            if row["device_id"] in self.tasks or len(self.tasks) >= 4:
+            if row["device_id"] in self.tasks or len(self.tasks) >= config.MONITOR_MAX_CONCURRENT:
                 await self._finish(check, error="DEVICE_BUSY" if row["device_id"] in self.tasks else "MONITOR_BUSY")
                 self._reschedule(check)
             else:

@@ -16,6 +16,8 @@ KNOWN_TYPES = {
     "query_result",
     "status",
     "error",
+    "sms_send",
+    "sms_result",
 }
 ERROR_CODES = {
     "INVALID_JSON",
@@ -31,6 +33,19 @@ ERROR_CODES = {
 }
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 EVENT_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+SMS_ERRORS = {
+    "SMS_PERMISSION_DENIED": "failed", "SMS_SIM_UNAVAILABLE": "failed",
+    "SMS_POLICY_DENIED": "failed", "SMS_BUSY": "failed", "SMS_SEND_FAILED": "failed",
+    "SMS_EXPIRED": "expired", "SMS_STATUS_UNKNOWN": "unknown",
+}
+
+
+def sms_uuid(value: object) -> bool:
+    """Strict UUIDv4 for the opt-in SMS extension, without changing legacy queries."""
+    try:
+        return isinstance(value, str) and uuid.UUID(value).version == 4
+    except (ValueError, AttributeError):
+        return False
 
 
 def _is_uuid(v: object) -> bool:
@@ -62,7 +77,7 @@ def validate_envelope(msg: dict, url_device_id: str) -> str | None:
         return "INVALID_PAYLOAD"
     if msg["protocol_version"] != PROTOCOL_VERSION:
         return "UNSUPPORTED_VERSION"
-    if msg["type"] not in KNOWN_TYPES:
+    if not isinstance(msg["type"], str) or msg["type"] not in KNOWN_TYPES:
         return "INVALID_PAYLOAD"
     if not _is_uuid(msg["message_id"]):
         return "INVALID_PAYLOAD"
@@ -73,7 +88,10 @@ def validate_envelope(msg: dict, url_device_id: str) -> str | None:
     if not isinstance(msg["timestamp"], str) or not _has_tz(msg["timestamp"]):
         return "INVALID_PAYLOAD"
     rid = msg["request_id"]
-    if msg["type"] in ("query", "query_result"):
+    if msg["type"] in ("sms_send", "sms_result"):
+        if not sms_uuid(rid) or not sms_uuid(msg["message_id"]):
+            return "INVALID_PAYLOAD"
+    elif msg["type"] in ("query", "query_result"):
         if not _is_uuid(rid):
             return "INVALID_PAYLOAD"
     elif rid is not None and not _is_uuid(rid):
@@ -163,10 +181,25 @@ def payload_validation_issue(type_: str, payload: dict) -> str | None:
             return None
         return "query_result.status must be success or error"
     if type_ == "error":
-        if payload.get("error_code") not in ERROR_CODES:
+        if not isinstance(payload.get("error_code"), str) or payload["error_code"] not in ERROR_CODES:
             return "error.error_code must be a protocol error code"
         if not _len_ok(payload.get("error_message"), 1, 2000):
             return "error.error_message must be a string of 1..2000 characters"
+        return None
+    if type_ == "sms_result":
+        if not sms_uuid(payload.get("command_message_id")):
+            return "sms_result.command_message_id must be UUIDv4"
+        status = payload.get("status")
+        if status not in ("sent", "failed", "expired", "unknown"):
+            return "sms_result.status must be sent, failed, expired or unknown"
+        if not isinstance(payload.get("processed_at"), str) or not _has_tz(payload["processed_at"]):
+            return "sms_result.processed_at must include timezone"
+        if status != "sent":
+            code = payload.get("error_code")
+            if not isinstance(code, str) or SMS_ERRORS.get(code) != status:
+                return "sms_result.error_code must match status"
+            if not _len_ok(payload.get("error_message"), 1, 200):
+                return "sms_result.error_message must be a string of 1..200 characters"
         return None
     return None  # hello_ack / query built by server; not accepted from device
 

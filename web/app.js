@@ -183,6 +183,22 @@ $("fullscreen-btn").addEventListener("click", () => {
 });
 
 /* devices grid */
+function observationSource(item) {
+  return item.source === "monitor_query" || item.type === "query_result" ? "감시 분석" : item.type === "event" ? "이벤트" : "주기 보고";
+}
+function observationTime(item) {
+  const value = item.received_at || "";
+  const milliseconds = Date.parse(value);
+  if (!Number.isFinite(milliseconds)) return -Infinity;
+  const fraction = /\.(\d+)(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1] || "";
+  return milliseconds * 1000 + Number(fraction.padEnd(6, "0").slice(3, 6));
+}
+function rememberLatest(item) {
+  if (!item) return;
+  const old = latestByDev.get(item.device_id);
+  const currentTime = observationTime(item), previousTime = old ? observationTime(old) : -Infinity;
+  if (!old || currentTime > previousTime || (currentTime === previousTime && item.source === "monitor_query")) latestByDev.set(item.device_id, item);
+}
 function renderDevices() {
   const grid = $("device-grid");
   grid.innerHTML = "";
@@ -224,7 +240,7 @@ function renderDevices() {
     if (last) {
       const preview = document.createElement("span");
       preview.className = "snippet-preview";
-      preview.textContent = `${last.type === "event" ? "⚠" : "•"} ${reportText(last)}`;
+      preview.textContent = `${observationSource(last)} · ${reportText(last)}`;
       preview.title = "장치 카드를 클릭하면 전체 내용을 볼 수 있습니다";
       snip.appendChild(preview);
     } else { snip.textContent = "최근 보고 없음"; }
@@ -241,14 +257,18 @@ function reportText(r) {
 }
 
 async function loadDevices(quiet = false) {
+  const sessionToken = token();
   try {
     const r = await api("/api/v1/devices", { headers: authHeaders() });
-    devicesCache = (await r.json()).devices;
+    const data = await r.json();
+    if (token() !== sessionToken) return;
+    devicesCache = data.devices;
     const sel = $("device-select");
     const prev = sessionStorage.getItem("edge_device") || sel.value;
     sel.innerHTML = "";
     let firstOnline = null;
     for (const d of devicesCache) {
+      rememberLatest(d.latest_observation);
       const o = document.createElement("option");
       o.value = d.device_id;
       o.textContent = `${d.device_id} (${d.connection_state})`;
@@ -285,16 +305,18 @@ function makeRow(rep) {
 }
 
 async function pollTimeline() {
+  const sessionToken = token();
   try {
     const r = await api(`/api/v1/reports?limit=${PAGE_SIZE}`, { headers: authHeaders() });
     const rows = (await r.json()).reports;
+    if (token() !== sessionToken) return;
     const tb = $("report-rows");
     const firstLoad = maxSeenId == null; // hydration: restored alerts must not beep
     const fresh = firstLoad ? rows : rows.filter((x) => x.id > maxSeenId);
     // API rows are newest first; prepend oldest first to preserve that order.
     for (const rep of [...fresh].reverse()) {
       tb.insertBefore(makeRow(rep), tb.firstChild);
-      latestByDev.set(rep.device_id, rep);
+      rememberLatest(rep);
       if (rep.type === "event" && (rep.payload.severity === "warning" || rep.payload.severity === "critical")) {
         addAlert(rep, !firstLoad); // enter panel (persist until dismissed); beep only live arrival
       }
@@ -319,7 +341,7 @@ async function loadOlder() {
     for (const rep of rows) tb.appendChild(makeRow(rep));
     if (rows.length) {
       oldestLoadedId = Math.min(...rows.map((x) => x.id));
-      for (const rep of rows) latestByDev.set(rep.device_id, latestByDev.get(rep.device_id) || rep);
+      for (const rep of rows) rememberLatest(rep);
     }
     $("more-btn").hidden = rows.length < PAGE_SIZE; // full page -> older may exist
     fail("");
@@ -335,10 +357,11 @@ function resetTimeline() {
 /* detail modal (structured) */
 function renderStructured(p) {
   const wrap = document.createElement("div");
-  if (typeof p.text === "string") {
+  const text = typeof p.text === "string" ? p.text : p.answer;
+  if (typeof text === "string") {
     const box = document.createElement("div");
     box.className = "md-body";
-    box.innerHTML = mdLite(p.text);
+    box.innerHTML = mdLite(text);
     wrap.appendChild(box);
   }
   const kv = [["event_code", p.event_code], ["severity", p.severity],
@@ -358,8 +381,10 @@ function renderStructured(p) {
 
 function openDetail(r) {
   const p = r.payload || {};
-  $("detail-title").textContent = `${r.type} · ${r.message_id}`;
-  const bits = [`수신 ${r.received_at || "-"}`, `단말 ${r.device_timestamp || "-"}`, `장치 ${r.device_id}`];
+  $("detail-title").textContent = `${observationSource(r)} · ${r.message_id || r.request_id || "-"}`;
+  const bits = [`출처 ${observationSource(r)}`, `수신 ${r.received_at || "-"}`, `단말 ${r.device_timestamp || "-"}`, `장치 ${r.device_id}`];
+  if (r.request_id) bits.push(`요청 ${r.request_id}`);
+  if (r.job_id) bits.push(`Job ${r.job_id}`);
   if (p.inference_ms != null) bits.push(`추론 ${p.inference_ms}ms`);
   $("detail-meta").textContent = bits.join(" · ");
   const body = document.getElementById("detail-body");
@@ -582,6 +607,10 @@ function renderAgentSources(container, sources) {
       const label = source.tool === "get_event_history" ? "이벤트" : "관찰 기록";
       item.textContent = `${source.device_id} · ${label} · ${agentTime(source.start_at)} ~ ${agentTime(source.end_at)} (종료 미포함) · ${source.count}건 · 서버 수신 시각 기준`;
       if (source.truncated) item.textContent += " · 일부 자료만 조회됨";
+    } else if (source.tool === "send_sms" || source.tool === "get_sms_status") {
+      const status = { pending: "요청 전송 · 발송 결과 대기", accepted: "장치 수락 · 발송 결과 대기", sent: "단말 발송 성공 · 수신자 도착/열람 미확인", failed: "발송 실패", expired: "기한 만료 · 미발송", unknown: "발송 결과 미확인 · 자동 재발송 없음" };
+      item.textContent = `${source.device_id} · SMS ${status[source.status] || "상태 미확인"} · 요청 ${source.request_id}`;
+      if (source.error_code) item.textContent += " · " + source.error_code;
     } else if (source.tool.endsWith("monitor_job") || source.tool === "list_monitor_jobs" || source.tool === "list_monitor_alerts") {
       item.textContent = source.job_id ? `감시 Job ${source.job_id} · ${source.device_id} · ${source.status} · 만료 ${agentTime(source.expires_at)}` : `감시 조회 ${source.count}건${source.unread_count != null ? ` · 미확인 ${source.unread_count}건` : ""}${source.truncated ? " · 추가 페이지 있음" : ""}`;
     } else { continue; }
@@ -843,6 +872,10 @@ function showLogin() {
   stopMonitor();
   resetAgent();
   resetAnalysis();
+  latestByDev.clear(); devicesCache = [];
+  $("device-grid").replaceChildren();
+  if ($("detail-dialog").open) $("detail-dialog").close();
+  $("detail-body").replaceChildren(); $("detail-meta").textContent = "";
   clearInterval(pollTimer); clearInterval(dashTimer);
   sessionStorage.removeItem("edge_admin_token");
   $("dash").hidden = true; $("login-section").hidden = false; $("logout-btn").hidden = true;
@@ -851,6 +884,7 @@ function showDash() {
   $("login-section").hidden = true; $("dash").hidden = false; $("logout-btn").hidden = false;
   paintSound();
   resetTimeline();
+  latestByDev.clear();
   updateClock(); // topbar clock repaint on entry/restoration
   renderAlertPanel(); // restore undismissed warning/critical alerts from localStorage
   startMonitor();

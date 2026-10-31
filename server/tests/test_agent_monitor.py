@@ -16,6 +16,37 @@ from .test_agent import authorization, store, llm, call, collect
 
 
 PROMPT = "앞으로 3시간 동안 1번 현장에서 사람이 나타나면 알려줘."
+PERIODIC_PROMPT = "3분 마다 phone001에서 사람이 감지되는지 확인해서 알려줘. 종료는 30분 동안만."
+
+
+@pytest.mark.asyncio
+async def test_periodic_detection_question_registers_native_job(store: Database, authorization: str, llm: dict) -> None:
+    from datetime import datetime
+    values = args(condition_text="사람이 감지됨", mode="periodic_query", interval_seconds=180, duration_seconds=1800)
+    llm["replies"] = [[call("get_devices")], [call("create_monitor_job", json.dumps(values), "create")],
+                       "사용자 권한 문제일 수 있습니다. 관리자와 상담하세요."]
+    events = await collect(agent.AgentService(asyncio.Lock()).events(store, AgentRequest(prompt=PERIODIC_PROMPT), authorization))
+    rows = MonitorService(store).list(authorization)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["device_id"] == "phone001" and row["mode"] == "periodic_query"
+    assert row["interval_seconds"] == 180
+    assert (datetime.fromisoformat(row["expires_at"]) - datetime.fromisoformat(row["starts_at"])).total_seconds() == 1800
+    text = "".join(e.get("text", "") for e in events if e["type"] == "delta")
+    assert "감시 등록 결과" in text and row["job_id"] in text and "권한 문제" not in text
+    assert events[-1]["type"] == "done"
+
+
+@pytest.mark.parametrize("prompt", [
+    PERIODIC_PROMPT.replace("확인해서", "확인하지 말고"),
+    "3분마다 phone001에서 사람이 있는지 확인해서 알려줘라는 요청의 예시를 설명해줘.",
+    "phone001의 지난 기록에서 3분마다 사람이 있었는지 확인해서 알려줘.",
+])
+def test_periodic_non_creation_cannot_register(store: Database, authorization: str, prompt: str) -> None:
+    with pytest.raises(ToolError):
+        tools(store, authorization, prompt).execute("create_monitor_job", args(
+            mode="periodic_query", interval_seconds=180, duration_seconds=1800))
+    assert not MonitorService(store).list(authorization)
 
 
 def args(**changes: object) -> dict:

@@ -11,6 +11,8 @@
 
 ## Environment & stack
 
+- E-21 operational settings live in root `runtime-config.json` (`EDGE_VLM_RUNTIME_CONFIG_PATH` override), independently of LLM connection `config.json`. Four `prompts/*.md` files supply static LLM system prompts. Policy and prompt contents are cached at import/startup; restart after changes. Relative prompt paths resolve against the runtime JSON directory. Invalid runtime policy/prompt files fail startup with a sanitized error. Existing explicit MONITOR/AGENT env overrides remain supported. New Job defaults do not modify existing DB Jobs. See `docs/runtime-configuration.md`.
+
 - Always use `.venv` (Python 3.12.3 in this environment); never install into the system Python; keep `server/requirements.txt` minimal and stable.
 - FastAPI, single Uvicorn worker (`--workers 1`), SQLite (`data/`, gitignored). Vanilla HTML/CSS/JS served by the same process (`/` → `web/`, `/static`); no SPA framework, no MQTT/Redis/Kafka/broker.
 - **No dotenv loader**: `server/app/config.py` reads `EDGE_VLM_*` env vars at import time only. `.env.example` is just a template — export the vars on the command line every run. `EDGE_VLM_REQUIRE_ADMIN_AUTH=true` is the default; set false for local dev only.
@@ -57,6 +59,8 @@ Choose checks by the behavior affected, not the number of edited lines or the fi
 - Real LLM/device/network checks are needed for changes to connection/compatibility or explicit integration requests, not for every label/UI edit. Use synthetic data and report checks that were not run honestly.
 
 ## Wire contract — do not invent
+
+- E-20 SMS extension is approved by the user's server implementation request. `docs/edge_vlm_sms_protocol_v1.0.md` defines negotiated `sms_v1`, `sms_send`/`sms_result`, SMS request IDs and commit ACKs. Its recipient/body and result retry exceptions apply only to SMS; the legacy rules below remain unchanged for other types. Direct Agent SMS is implemented; monitoring-triggered SMS actions remain unimplemented and actual Android/SIM integration acceptance remains unverified as recorded in TASKS.md.
 
 - Paths are exact: `WS /ws/v1/devices/{device_id}`, `GET /api/v1/devices`, `GET /api/v1/reports?device_id=..&limit=50`, `POST /api/v1/devices/{device_id}/queries`, `GET /api/v1/queries/{request_id}`, `GET /health`. No shortcuts like `/api/query`. Admin-auth'd `POST /api/v1/auth/login`, `DELETE /api/v1/messages` also exist.
 - Envelope always: `protocol_version:"1.0"`, `type`, `message_id` (UUIDv4, kept on retry), `device_id` (`^[A-Za-z0-9_-]{1,64}$`, must match URL), `timestamp` (tz-aware), `request_id` (UUID for query-family else `null`), `payload` (object).

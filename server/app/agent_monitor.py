@@ -78,6 +78,9 @@ def intent(prompt: str) -> str | None:
             return "create"
     if not marker and re.search(r"현재|지금|지난|어제|기록", prompt):
         return None
+    if (re.search(r"(?<![-\d.])[1-9][0-9]*\s*(?:시간|분|초)\s*(?:마다|간격)", prompt)
+            and re.search(r"(?:확인|관찰|감시|분석).*?(?:알려\s*줘|알려\s*주세요|해\s*줘|해\s*주세요)", prompt)):
+        return "create"
     if re.search(r"(?:면|때).*(?:알려\s*줘|알려\s*주세요|감시해)", prompt):
         return "create"
     return "read" if marker else None

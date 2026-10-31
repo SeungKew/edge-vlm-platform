@@ -1,0 +1,38 @@
+{
+  "monitoring": {
+    "defaults": {
+      "confirmations": 2,
+      "cooldown_seconds": 300
+    },
+    "limits": {
+      "min_interval_seconds": 30,
+      "max_interval_seconds": 3600,
+      "max_duration_seconds": 86400
+    }
+  },
+  "scheduler": {
+    "max_concurrent_per_device": 1,
+    "max_concurrent_total": 4,
+    "query_timeout_seconds": 60
+  },
+  "agent": {
+    "max_iterations": 6,
+    "max_tool_calls": 12,
+    "timeout_seconds": 120,
+    "llm_timeout_seconds": 60,
+    "tool_timeout_seconds": 5,
+    "visual_timeout_seconds": 60,
+    "max_visual_calls": 2
+  },
+  "sms": {
+    "max_per_device_per_hour": 5,
+    "max_per_device_per_day": 20,
+    "device_selection": "name_then_id"
+  },
+  "prompts": {
+    "agent_system": "prompts/agent_system.md",
+    "history_analysis": "prompts/history_analysis.md",
+    "period_parser": "prompts/period_parser.md",
+    "monitor_evaluator": "prompts/monitor_evaluator.md"
+  }
+}

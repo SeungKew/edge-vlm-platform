@@ -16,7 +16,7 @@ window.fetch = async (url, options = {}) => {
   const path = String(url);
   __mock.calls.push(path);
   const json = value => new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
-  if (path === "/api/v1/devices") return json({ devices: [{ device_id: "phone001", name: "1번 현장", connection_state: "online", last_seen_at: new Date().toISOString(), app_version: "test", status: null }] });
+  if (path === "/api/v1/devices") return json({ devices: __mock.devices || [{ device_id: "phone001", name: "1번 현장", connection_state: "online", last_seen_at: new Date().toISOString(), app_version: "test", status: null }] });
   if (path.startsWith("/api/v1/reports")) return json({ reports: __mock.reports });
   if (path.startsWith("/api/v1/monitor-jobs")) return json({ jobs: [] });
   if (path === "/api/v1/monitor-alerts/stream") {
@@ -106,6 +106,11 @@ window.fetch = async (url, options = {}) => {
     await complete(second, "현재 프레임에 사람이 보입니다. 관찰 공백이 있을 수 있습니다.", [live]);
     check("대화 누적", document.querySelectorAll(".agent-exchange").length === 2);
     check("촬영 시각 및 중복 관찰 안내", last().textContent.includes("촬영") && last().textContent.includes("독립적인 확인 증거"));
+    const smsSource = { tool: "send_sms", device_id: "phone001", request_id: "synthetic-sms-id", status: "unknown", error_code: "SMS_STATUS_UNKNOWN" };
+    await complete(await send("합성 SMS 발송"), "SMS 발송 결과 미확인", [smsSource]);
+    check("SMS 미확정 결과와 요청 ID 표시", last().querySelector(".agent-sources").textContent.includes("결과 미확인") && last().textContent.includes(smsSource.request_id) && last().textContent.includes("자동 재발송 없음"));
+    await complete(await send("합성 SMS 상태 조회"), "단말 발송 성공", [{ ...smsSource, tool: "get_sms_status", status: "sent", error_code: null }]);
+    check("SMS 발송 성공과 수신 확인 구분", last().querySelector(".agent-sources").textContent.includes("수신자 도착/열람 미확인"));
     const partial = await send("과거와 현재를 비교해 줘.");
     emit(partial, { type: "delta", text: "확보한 관찰: 통로 장애물 의심" });
     emit(partial, { type: "error", code: "AGENT_LIMIT", message: "limit", partial: true, sources: [source] });
@@ -185,8 +190,11 @@ window.fetch = async (url, options = {}) => {
     check("인증 만료 시 대화 삭제", !document.querySelector(".agent-exchange") && !sessionStorage.getItem("edge_admin_token"));
     sessionStorage.setItem("edge_admin_token", "synthetic-browser-admin"); showDash(); __mock.mode = "stream";
     await complete(await send("로그아웃 전 대화"));
+    rememberLatest({ source: "monitor_query", type: "query_result", device_id: "phone001", received_at: new Date(Date.now() + 1000).toISOString(), payload: { answer: "private-monitor-answer" } });
+    renderDevices(); $("device-grid").firstElementChild.click();
     $("logout-btn").click();
     check("로그아웃 버튼으로도 대화 삭제", !document.querySelector(".agent-exchange") && $("dash").hidden);
+    check("로그아웃 시 감시 원문과 캐시 제거", latestByDev.size === 0 && !$("detail-dialog").open && !$("detail-body").textContent.includes("private-monitor-answer") && !$("device-grid").children.length);
     sessionStorage.setItem("edge_admin_token", "synthetic-browser-admin"); showDash();
     await complete(await send("과거와 현재 비교"), "과거에는 장애물이 의심됐고 현재 프레임에서는 보이지 않습니다. 관찰 범위 밖은 확인할 수 없습니다.", [source, live]);
     window.scrollTo(0, 0);

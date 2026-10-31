@@ -16,6 +16,17 @@
       text: '<img src=x onerror="window.unsafe=true"> ' + "통로에서 움직임이 관찰되었습니다. ".repeat(40) } });
   try {
     await wait(() => $("online-count").textContent.includes("1/1"));
+    const themeButton = $("theme-toggle"), root = document.documentElement;
+    const initialTheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    check("initial theme follows system", root.dataset.theme === initialTheme);
+    $("agent-prompt").value = "테마 변경 중 입력 유지";
+    themeButton.click();
+    check("theme toggle persists preference", root.dataset.theme !== initialTheme && localStorage.getItem("edge_theme") === root.dataset.theme);
+    check("theme toggle preserves current work", $("agent-prompt").value === "테마 변경 중 입력 유지" && $("online-count").textContent.includes("1/1"));
+    check("theme toggle accessible state", themeButton.getAttribute("aria-pressed") === String(root.dataset.theme === "dark"));
+    themeButton.click();
+    check("theme toggle returns to original", root.dataset.theme === initialTheme);
+    $("agent-prompt").value = "";
     await frame();
     check("empty alarms and monitor state", !$("alert-empty").hidden && !$("monitor-job-empty").hidden);
     check("initial layout fits", fits());
@@ -50,6 +61,26 @@
     $("device-grid").lastElementChild.click();
     check("device without report opens detail", $("detail-dialog").open && $("detail-body").textContent.includes(devicesCache[1].device_id));
     if ($("detail-dialog").open) $("detail-dialog").close();
+    const savedDevices = devicesCache;
+    const stamp = Date.now();
+    const monitorResult = { source: "monitor_query", type: "query_result", device_id: "phone001", message_id: null,
+      request_id: "synthetic-monitor-request", job_id: "synthetic-monitor-job", received_at: new Date(stamp + 1000).toISOString(),
+      payload: { answer: '<img src=x onerror="window.unsafe=true"> 사람이 보이지 않습니다. ' + "감시 원문 ".repeat(100), capture_timestamp: new Date(stamp).toISOString() } };
+    __mock.devices = savedDevices.map(d => ({ ...d, latest_observation: d.device_id === "phone001" ? monitorResult : null }));
+    await loadDevices();
+    check("monitor analysis appears without alert", $("device-grid").firstElementChild.textContent.includes("감시 분석") && $("device-grid").firstElementChild.textContent.includes("사람이 보이지 않습니다"));
+    $("device-grid").firstElementChild.click();
+    check("monitor device detail has full answer and identifiers", $("detail-body").textContent.includes(monitorResult.payload.answer) && $("detail-meta").textContent.includes(monitorResult.job_id) && $("detail-meta").textContent.includes(monitorResult.request_id));
+    check("monitor answer is escaped", !$("detail-body").querySelector("img") && !window.unsafe);
+    if ($("detail-dialog").open) $("detail-dialog").close();
+    __mock.reports = [{ ...event(91, "info"), received_at: new Date(stamp).toISOString(), payload: { text: "older report" } }];
+    await pollTimeline();
+    check("late report response cannot replace newer monitor", $("device-grid").firstElementChild.textContent.includes("감시 분석"));
+    __mock.reports = [{ ...event(92, "info"), received_at: new Date(stamp + 2000).toISOString(), payload: { text: "newer event" } }];
+    await pollTimeline();
+    check("newer event replaces monitor", $("device-grid").firstElementChild.textContent.includes("이벤트") && $("device-grid").firstElementChild.textContent.includes("newer event"));
+    __mock.devices = null; __mock.reports = []; devicesCache = savedDevices;
+    latestByDev.set("phone001", event(90, "info")); resetTimeline(); renderDevices();
     devicesCache.forEach(d => d.connection_state = "offline"); renderDevices();
     check("all offline count", $("online-count").textContent === "ONLINE 0/2");
     clearAlerts();

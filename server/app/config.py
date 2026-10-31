@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 
 from .llm_config import DEFAULT_CONFIG_PATH, load_llm_settings, load_server_settings
+from .runtime_settings import DEFAULT_RUNTIME_PATH, load_runtime_settings, render_prompt
 
 
 def _int(name: str, default: int) -> int:
@@ -25,19 +26,37 @@ HELLO_TIMEOUT_SEC = _int("EDGE_VLM_HELLO_TIMEOUT_SEC", 5)
 QUERY_TIMEOUT_DEFAULT_SEC = _int("EDGE_VLM_QUERY_TIMEOUT_DEFAULT_SEC", 60)
 MAX_MESSAGE_BYTES = _int("EDGE_VLM_MAX_MESSAGE_BYTES", 65536)
 
-# J1: import-time policy; invalid environment values use safe defaults.
-MONITOR_MIN_INTERVAL_SEC = max(1, _int("EDGE_VLM_MONITOR_MIN_INTERVAL_SEC", 30))
-MONITOR_MAX_INTERVAL_SEC = max(MONITOR_MIN_INTERVAL_SEC, _int("EDGE_VLM_MONITOR_MAX_INTERVAL_SEC", 3600))
-MONITOR_MAX_DURATION_SEC = max(1, _int("EDGE_VLM_MONITOR_MAX_DURATION_SEC", 86400))
+# E-21: startup snapshot; file/validation errors are fatal rather than silently ignored.
+RUNTIME_CONFIG_PATH = os.getenv("EDGE_VLM_RUNTIME_CONFIG_PATH", str(DEFAULT_RUNTIME_PATH))
+_runtime = load_runtime_settings(RUNTIME_CONFIG_PATH)
+PROMPTS = _runtime.prompts
+PROMPT_HASHES = _runtime.hashes
+_policy = _runtime.settings
+MONITOR_DEFAULT_CONFIRMATIONS = _policy.monitoring.defaults.confirmations
+MONITOR_DEFAULT_COOLDOWN_SEC = _policy.monitoring.defaults.cooldown_seconds
+MONITOR_MAX_CONCURRENT = _policy.scheduler.max_concurrent_total
+MONITOR_QUERY_TIMEOUT_SEC = max(1, min(120, _int("EDGE_VLM_QUERY_TIMEOUT_DEFAULT_SEC", _policy.scheduler.query_timeout_seconds)))
+SMS_MAX_PER_HOUR = _policy.sms.max_per_device_per_hour
+SMS_MAX_PER_DAY = _policy.sms.max_per_device_per_day
+SMS_DEVICE_SELECTION = _policy.sms.device_selection
+
+# Legacy explicit environment values still override the JSON defaults.
+MONITOR_MIN_INTERVAL_SEC = max(1, _int("EDGE_VLM_MONITOR_MIN_INTERVAL_SEC", _policy.monitoring.limits.min_interval_seconds))
+MONITOR_MAX_INTERVAL_SEC = max(MONITOR_MIN_INTERVAL_SEC, _int("EDGE_VLM_MONITOR_MAX_INTERVAL_SEC", _policy.monitoring.limits.max_interval_seconds))
+MONITOR_MAX_DURATION_SEC = max(1, _int("EDGE_VLM_MONITOR_MAX_DURATION_SEC", _policy.monitoring.limits.max_duration_seconds))
 
 # E-09/E-10/E-11: bounded Agent requests; env is read once at startup.
-AGENT_MAX_ITERATIONS = max(1, min(32, _int("EDGE_VLM_AGENT_MAX_ITERATIONS", 6)))
-AGENT_MAX_TOOL_CALLS = max(1, min(64, _int("EDGE_VLM_AGENT_MAX_TOOL_CALLS", 12)))
-AGENT_TIMEOUT_SEC = max(1, _int("EDGE_VLM_AGENT_TIMEOUT_SEC", 120))
-AGENT_LLM_TIMEOUT_SEC = max(1, _int("EDGE_VLM_AGENT_LLM_TIMEOUT_SEC", 60))
-AGENT_TOOL_TIMEOUT_SEC = max(1, _int("EDGE_VLM_AGENT_TOOL_TIMEOUT_SEC", 5))
-AGENT_VISUAL_TIMEOUT_SEC = max(1, min(120, _int("EDGE_VLM_AGENT_VISUAL_TIMEOUT_SEC", 60)))
-AGENT_MAX_VISUAL_CALLS = max(1, min(32, _int("EDGE_VLM_AGENT_MAX_VISUAL_CALLS", 2)))
+AGENT_MAX_ITERATIONS = max(1, min(32, _int("EDGE_VLM_AGENT_MAX_ITERATIONS", _policy.agent.max_iterations)))
+AGENT_MAX_TOOL_CALLS = max(1, min(64, _int("EDGE_VLM_AGENT_MAX_TOOL_CALLS", _policy.agent.max_tool_calls)))
+AGENT_TIMEOUT_SEC = max(1, _int("EDGE_VLM_AGENT_TIMEOUT_SEC", _policy.agent.timeout_seconds))
+AGENT_LLM_TIMEOUT_SEC = max(1, _int("EDGE_VLM_AGENT_LLM_TIMEOUT_SEC", _policy.agent.llm_timeout_seconds))
+AGENT_TOOL_TIMEOUT_SEC = max(1, _int("EDGE_VLM_AGENT_TOOL_TIMEOUT_SEC", _policy.agent.tool_timeout_seconds))
+AGENT_VISUAL_TIMEOUT_SEC = max(1, min(120, _int("EDGE_VLM_AGENT_VISUAL_TIMEOUT_SEC", _policy.agent.visual_timeout_seconds)))
+AGENT_MAX_VISUAL_CALLS = max(1, min(32, _int("EDGE_VLM_AGENT_MAX_VISUAL_CALLS", _policy.agent.max_visual_calls)))
+
+
+def prompt_text(role: str, **values: str) -> str:
+    return render_prompt(role, PROMPTS[role], **values)
 
 # E-06: JSON contains connection settings and a key reference, never the key itself.
 LLM_CONFIG_PATH = os.getenv("EDGE_VLM_CONFIG_PATH", str(DEFAULT_CONFIG_PATH))

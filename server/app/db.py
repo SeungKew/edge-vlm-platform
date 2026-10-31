@@ -127,6 +127,30 @@ CREATE TABLE IF NOT EXISTS monitor_checks (
   UNIQUE(job_id, scheduled_at)
 );
 CREATE INDEX IF NOT EXISTS monitor_checks_status ON monitor_checks(status, job_id);
+CREATE TABLE IF NOT EXISTS sms_requests (
+  request_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  request_key TEXT NOT NULL,
+  device_id TEXT NOT NULL REFERENCES devices(device_id),
+  command_message_id TEXT NOT NULL UNIQUE,
+  recipient TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','accepted','sent','failed','expired','unknown')),
+  error_code TEXT,
+  processed_at TEXT,
+  UNIQUE(owner_id, request_key)
+);
+CREATE INDEX IF NOT EXISTS sms_requests_device_created ON sms_requests(device_id, created_at);
+CREATE TABLE IF NOT EXISTS sms_results (
+  device_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  request_id TEXT NOT NULL REFERENCES sms_requests(request_id),
+  payload_json TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY(device_id, message_id)
+);
 """
 
 # J2 additive migration for existing J1 files; definitions are constant SQL.
@@ -165,6 +189,10 @@ class Database:
         now = utcnow_iso()
         with _lock, self.conn:
             self.conn.execute("UPDATE devices SET connection_state='offline'")
+            self.conn.execute(
+                "UPDATE sms_requests SET status='unknown', error_code='SMS_STATUS_UNKNOWN'"
+                " WHERE status IN ('pending','accepted')"
+            )
             self.conn.execute(
                 "UPDATE queries SET status='failed', error_code='INTERNAL_ERROR',"
                 " completed_at=? WHERE status IN ('pending','accepted')",
@@ -237,6 +265,38 @@ class Database:
                 d["status"] = None
             out.append(d)
         return out
+
+    def latest_device_observations(self, monitor_owner: str) -> dict[str, dict]:
+        """Admin display projection only; never insert monitor results as report/event."""
+        with _lock:
+            rows = self.conn.execute(
+                "WITH observations AS ("
+                " SELECT device_id,type AS source,type,message_id,device_timestamp,received_at,payload_json,"
+                " NULL AS answer,NULL AS capture_timestamp,NULL AS request_id,NULL AS job_id,"
+                " id AS row_key,0 AS priority FROM messages WHERE type IN ('report','event')"
+                " UNION ALL"
+                " SELECT q.device_id,'monitor_query','query_result',NULL,NULL,q.completed_at,NULL,"
+                " q.answer,c.capture_timestamp,q.request_id,c.job_id,0,1"
+                " FROM monitor_checks c JOIN queries q ON q.request_id=c.request_id"
+                " JOIN monitor_jobs j ON j.job_id=c.job_id"
+                " WHERE j.owner_id=? AND j.device_id=q.device_id AND q.status='completed'"
+                " AND q.completed_at IS NOT NULL AND q.answer IS NOT NULL AND length(q.answer)>0"
+                " AND c.answer IS NOT NULL AND c.status IN ('ready','done','skipped')"
+                "), ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY device_id"
+                " ORDER BY julianday(received_at) DESC,received_at DESC,priority DESC,row_key DESC,request_id DESC) AS rank"
+                " FROM observations) SELECT * FROM ranked WHERE rank=1", (monitor_owner,)
+            ).fetchall()
+        latest = {}
+        for row in rows:
+            monitor = row["source"] == "monitor_query"
+            payload = ({"answer": row["answer"], "capture_timestamp": row["capture_timestamp"]}
+                       if monitor else json.loads(row["payload_json"]))
+            item = {key: row[key] for key in ("device_id", "source", "type", "message_id", "received_at", "device_timestamp")}
+            item["payload"] = payload
+            if monitor:
+                item.update(request_id=row["request_id"], job_id=row["job_id"])
+            latest[row["device_id"]] = item
+        return latest
 
     def store_status(self, device_id: str, payload: dict) -> None:
         with _lock, self.conn:

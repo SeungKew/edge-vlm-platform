@@ -34,8 +34,13 @@ def fail(status: int, message: str) -> NoReturn:
     raise HTTPException(status_code=status, detail={"error_code": "INVALID_PAYLOAD", "message": message})
 
 
+def _monitor_defaults_schema(schema: dict) -> None:
+    schema["properties"]["confirmations"]["default"] = config.MONITOR_DEFAULT_CONFIRMATIONS
+    schema["properties"]["cooldown_seconds"]["default"] = config.MONITOR_DEFAULT_COOLDOWN_SEC
+
+
 class MonitorCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_monitor_defaults_schema)
 
     device_id: str = Field(strict=True, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     condition_text: str = Field(strict=True, min_length=1, max_length=2000)
@@ -45,8 +50,8 @@ class MonitorCreate(BaseModel):
     expires_at: AwareDatetime | None = None
     duration_seconds: int | None = Field(default=None, strict=True, ge=1)
     duration_text: str | None = Field(default=None, strict=True, min_length=1, max_length=64)
-    confirmations: int = Field(default=2, strict=True, ge=1, le=100)
-    cooldown_seconds: int = Field(default=300, strict=True, ge=0, le=86400)
+    confirmations: int = Field(default_factory=lambda: config.MONITOR_DEFAULT_CONFIRMATIONS, strict=True, ge=1, le=100)
+    cooldown_seconds: int = Field(default_factory=lambda: config.MONITOR_DEFAULT_COOLDOWN_SEC, strict=True, ge=0, le=86400)
     trigger_policy: Literal["false_to_true"] = "false_to_true"
 
     @field_validator("device_id")
@@ -139,7 +144,13 @@ class MonitorService:
             existing = self.store.conn.execute(
                 "SELECT * FROM monitor_jobs WHERE owner_id=? AND idempotency_key=?", (owner, key)).fetchone()
             if existing is not None:
-                if existing["request_hash"] != digest:
+                # A restart can change defaults; omitted fields on a retry retain the saved snapshot.
+                retry_values = request.model_dump(mode="json")
+                for field in ("confirmations", "cooldown_seconds"):
+                    if field not in request.model_fields_set:
+                        retry_values[field] = existing[field]
+                retry_digest = hashlib.sha256(json.dumps(retry_values, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+                if existing["request_hash"] != retry_digest:
                     fail(409, "Idempotency-Key already used for another request")
                 return public(dict(existing)), False
             if self.store.conn.execute("SELECT 1 FROM devices WHERE device_id=?", (request.device_id,)).fetchone() is None:

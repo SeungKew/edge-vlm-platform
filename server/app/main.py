@@ -24,6 +24,8 @@ from .monitor_events import EventMonitor
 from .monitor_periodic import PeriodicMonitor
 from .monitor_alerts import build_alert_router
 from .agent_monitor import AgentRequest
+from .sms import SmsService
+from .agent_tools import ToolError
 
 log = logging.getLogger("edge-vlm")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -33,8 +35,9 @@ DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 db: Database | None = None
 manager = ConnectionManager()
 query_service = QueryService(manager)
+sms_service = SmsService(manager)
 analysis_service = AnalysisService()
-agent_service = AgentService(analysis_service.lock, query_service)
+agent_service = AgentService(analysis_service.lock, query_service, sms_service)
 _sweeper_task: asyncio.Task | None = None
 event_monitor: EventMonitor | None = None
 periodic_monitor: PeriodicMonitor | None = None
@@ -50,6 +53,7 @@ async def _sweeper() -> None:
         try:
             assert db is not None
             n = db.sweep_timeouts()
+            sms_service.sweep(db)
             if n:
                 log.info("query_timeout_sweep count=%d", n)
         except asyncio.CancelledError:
@@ -66,6 +70,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     os.makedirs(os.path.dirname(os.path.abspath(config.DB_PATH)) or ".", exist_ok=True)
     db = Database(config.DB_PATH)
+    for role, digest in config.PROMPT_HASHES.items():
+        log.info("prompt_loaded role=%s sha256=%s", role, digest)
     db.reset_for_startup()  # P-15: all offline, unfinished queries failed
     MonitorService(db).expire()  # J1: persisted active/paused Jobs that ended while stopped
     _sweeper_task = asyncio.create_task(_sweeper())
@@ -120,8 +126,12 @@ async def admin_login(body: dict):
 
 
 @app.get("/api/v1/devices", dependencies=[Depends(auth.require_admin)])
-async def list_devices():
-    return {"devices": get_db().list_devices()}
+async def list_devices(authorization: str | None = Header(default=None)) -> dict:
+    store = get_db()
+    owner = MonitorService(store).owner(authorization)
+    latest = store.latest_device_observations(owner)
+    return {"devices": [{**device, "latest_observation": latest.get(device["device_id"])}
+                        for device in store.list_devices()]}
 
 
 @app.get("/api/v1/reports", dependencies=[Depends(auth.require_admin)])
@@ -254,6 +264,7 @@ async def device_ws(websocket: WebSocket, device_id: str):
     await websocket.accept()
     old = await manager.register(device_id, websocket)
     if old is not None:
+        sms_service.disconnect(store, device_id)
         try:
             await old.close(code=1008)  # P-13: single active connection
         except Exception:
@@ -263,6 +274,7 @@ async def device_ws(websocket: WebSocket, device_id: str):
     async def _fail_pending_offline() -> None:
         owned = await manager.unregister(device_id, websocket)
         if owned:
+            sms_service.disconnect(store, device_id)
             store.set_offline(device_id)
             n = store.fail_device_queries(device_id)
             log.info("disconnect device=%s failed_queries=%d", device_id, n)
@@ -278,6 +290,9 @@ async def device_ws(websocket: WebSocket, device_id: str):
             await _fail_pending_offline()
             return
         # hello must be first valid message; validate lightly here
+        if len(raw.encode("utf-8")) > config.MAX_MESSAGE_BYTES:
+            await websocket.close(code=1009)
+            return
         try:
             first = json.loads(raw)
         except json.JSONDecodeError:
@@ -287,6 +302,9 @@ async def device_ws(websocket: WebSocket, device_id: str):
             except Exception:
                 pass
             await _fail_pending_offline()
+            return
+        if not isinstance(first, dict):
+            await websocket.close(code=1008)
             return
         err = protocol.validate_envelope(first, device_id) or (
             None if first.get("type") == "hello" else "INVALID_PAYLOAD"
@@ -303,18 +321,21 @@ async def device_ws(websocket: WebSocket, device_id: str):
                 pass
             await _fail_pending_offline()
             return
+        extensions = {"sms_v1"} if "sms_v1" in first["payload"].get("capabilities", []) else set()
         ok = await manager.mark_hello(device_id, websocket)
         if not ok:
             await _fail_pending_offline()
             return
         store.set_online(device_id, str(first["payload"].get("app_version")))
         store.touch(device_id)
-        await websocket.send_text(
-            json.dumps(protocol.build_hello_ack(
-                device_id, config.QUERY_TIMEOUT_DEFAULT_SEC, config.MAX_MESSAGE_BYTES,
-                heartbeat_interval_sec=config.HEARTBEAT_INTERVAL_SEC,
-            ))
+        hello_ack = protocol.build_hello_ack(
+            device_id, config.QUERY_TIMEOUT_DEFAULT_SEC, config.MAX_MESSAGE_BYTES,
+            heartbeat_interval_sec=config.HEARTBEAT_INTERVAL_SEC,
         )
+        if extensions:
+            hello_ack["payload"]["enabled_extensions"] = sorted(extensions)
+        await websocket.send_text(json.dumps(hello_ack))
+        await manager.mark_hello(device_id, websocket, extensions=extensions)
         log.info("hello_ack device=%s", device_id)
 
         while True:
@@ -345,7 +366,12 @@ async def device_ws(websocket: WebSocket, device_id: str):
                 )
                 continue
             mtype = msg["type"]
-            if mtype in ("hello", "hello_ack", "query", "error"):
+            if mtype == "error" and await manager.supports(device_id, websocket, "sms_v1"):
+                if (protocol.validate_payload("error", msg["payload"]) is None
+                        and await manager.is_ready(device_id, websocket)
+                        and sms_service.record_error(store, device_id, msg)):
+                    continue
+            if mtype in ("hello", "hello_ack", "query", "sms_send", "error"):
                 # device must not send these post-handshake (query is server->device)
                 await websocket.send_text(
                     json.dumps(protocol.build_error(device_id, "INVALID_PAYLOAD", f"Unexpected type {mtype}", msg["message_id"], msg["request_id"]))
@@ -370,6 +396,17 @@ async def _handle_device_message(device_id: str, ws: WebSocket, msg: dict) -> No
     store = get_db()
     mtype = msg["type"]
     store.touch(device_id)
+    if mtype == "sms_result":
+        try:
+            if not await manager.supports(device_id, ws, "sms_v1"):
+                raise ToolError("INVALID_PAYLOAD", "SMS 확장이 승인되지 않았습니다.")
+            duplicate = sms_service.record_result(store, device_id, msg)
+        except ToolError as exc:
+            reply = protocol.build_error(device_id, "INVALID_PAYLOAD", exc.message, msg["message_id"], msg["request_id"])
+        else:
+            reply = protocol.build_ack(device_id, msg["request_id"], msg["message_id"], "duplicate" if duplicate else "accepted")
+        await ws.send_text(json.dumps(reply, ensure_ascii=False))
+        return
     if mtype in ("report", "event"):
         # commit-then-ACK (SS5.7); duplicate -> duplicate ACK, single row (P-04)
         inserted = store.insert_message(device_id, msg["message_id"], mtype, msg["payload"], msg["timestamp"])
@@ -385,6 +422,8 @@ async def _handle_device_message(device_id: str, ws: WebSocket, msg: dict) -> No
         # device accepts a query -> pending -> accepted (SS8.1)
         rid = msg["request_id"]
         if isinstance(rid, str):
+            if await manager.supports(device_id, ws, "sms_v1"):
+                sms_service.record_ack(store, device_id, rid, msg["payload"]["ack_message_id"])
             q = store.get_query(rid)
             if q is not None and q["device_id"] == device_id:
                 if store.set_query_accepted(rid):

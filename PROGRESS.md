@@ -1,5 +1,78 @@
 # 진행 기록
 
+## 2026-10-31 — 장치 현황의 최근 관찰에 감시 분석 포함 (E-22)
+
+- 사용자가 report/event와 감시 분석 중 최신 결과를 장치 카드에 표시하는 보완에 동의했다. AGENTS/TASKS/PROGRESS, 장치 카드/상세·타임라인 캐시·주기 질의/평가 저장 경로를 읽고 E-22에 선택적 API 읽기 필드/영향 시험을 기록했다. 관련 SRV-004/005/006, WEB-001/002/003, NFR-002/007/008. 사용자 운영 DB/Job·Android·WS 계약/알림 정책은 변경하지 않았다.
+- GET /api/v1/devices에 latest_observation(null 또는 최근 관찰)을 추가했다. Database.latest_device_observations는 report/event와 현재 관리자 소유 감시의 completed query+저장된 check 답변을 서버 수신 시각순으로 비교한다. q.prompt/owner/token은 반환하지 않고 수동·실패·미완료 질의/다른 관리자 감시는 제외한다. 원래 query_result message_id는 저장하지 않으므로 임의 ID를 만들지 않고 request_id/Job ID를 표시한다. 기존 테이블/조회 API를 사용하고 가짜 report/event를 저장하지 않는다. 알림 전·조건 불충족/판정 대기에도 수신된 분석은 표시한다.
+- web/app.js는 장치 API 결과를 기존 보고 캐시와 합쳐 마이크로초 수신 시각으로 비교한다. 카드의 주기 보고/이벤트/감시 분석 출처와 한 줄 원문, 상세의 전체 answer·촬영 시각·수신 시각·Job/요청 ID를 안전 렌더링한다. 오래된 timeline/device 응답이 최신 결과를 덮지 않으며 기존5초 갱신을 사용한다. 로그인 변경의 늦은 응답을 버리고 로그아웃 시 감시 원문 캐시/장치 DOM/상세를 제거한다. 알람은 기존 report/event 경로만 사용하며 CSS/레이아웃은 바꾸지 않았다. JS 캐시는 device-observations다.
+- TDD: 새 API 필드 부재로 신규4건 실패, Chromium에서 카드/전체 answer/늦은 보고/후속 최신 이벤트4개 실패를 확인한 후 수정했다. 실제 PeriodicMonitor→합성 query 완료→confirmations2/알림0에서도 투영되는5번째 API/서비스 회귀를 추가했다. 집중 `.venv/bin/python -m pytest server/tests/test_device_observations.py server/tests/test_m2_dashboard.py server/tests/test_m2_web.py server/tests/test_monitor_periodic.py server/tests/test_agent_tools.py -q --tb=short` →73 passed,1 warning(4.16s). 최종 검토에서 저장되지 않은 결과 envelope 시각을 촬영 시각으로 채우는 오류를 테스트 실패로 확인해 device_timestamp는null, capture_timestamp는 실제 촬영값으로 분리했다. 보완 후 관찰/장치 집중13건 통과(0.80s). 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` →531 passed,1 warning(29.72s), 기존 Starlette/httpx deprecation이다.
+- Chromium `agent_ui_browser.py --dashboard`는1366/1920/1024/768/390에서39/39/35/36/36건(185), 기본 Agent1280/390 각각52건(104), --monitor 각각39건(78) 통과했다(총367). 신규 감시 원문·식별자/알림 없음·HTML 실행 차단·이전 보고와 후속 이벤트 최신순, Agent 로그아웃 원문 제거를 포함한다. Node 문법(app/agent_ui/dashboard_ui)·git diff --check 통과. 합성 API/SSE·임시 DB/모의 LLM이며 실제 운영 DB/LLM/Android/배포 서버 재시작·실제5초 반영 실측은 NOT RUN. 적용에는 서버 재시작·웹 새로고침이 필요하다. 기존 사용자 변경은 보존했다.
+
+## 2026-10-31 — 운영 설정·LLM 프롬프트 파일 분리 (E-21)
+
+- 사용자가 조건/한도와 프롬프트 외부 파일 분리 설명 후 구현을 요청했다. AGENTS/TASKS/PROGRESS와 기존 config/LLM loader·MonitorCreate/Agent/Scheduler/SMS를 확인하고 E-21을 승인된 구현 결정으로 기록했다. 관련 SRV-004/005/006, WEB-003, NFR-002/004/007/011. 기존 config.json의 모델/연결/heartbeat와 운영 DB/Job, Android/WS 계약은 변경하지 않았다.
+- runtime-config.json에 monitoring.defaults/limits, scheduler, agent, sms, prompts를 추가했다. runtime_settings.py는 정수/boolean 구분·범위/상호 한도·미지원 키/정책·파일/UTF-8/64KiB·변수를 검증하며 잘못된 설정은 값/원문을 노출하지 않고 import/startup에서 실패한다. 기본 경로는 cwd에 독립적이고 EDGE_VLM_RUNTIME_CONFIG_PATH로 교체한다. 기존 MONITOR/AGENT 환경변수 우선·파싱/보정은 유지했다. 예시 env의 선택적 override는 주석 처리해 JSON 값을 뜻하지 않게 가리지 않도록 했다.
+- prompts/agent_system.md, history_analysis.md, period_parser.md, monitor_evaluator.md로 기존4종 정적 system 지시를 이동했다. 문장 사이 줄바꿈만 정리하고 역할/안전/출력 규칙을 보존했다. 시각·시간대 {{now}}/{{timezone}}만 허용하며 JSON 예시 중괄호는 그대로 둔다. 사용자/관찰 자료는 별도 user/tool 메시지이고 검증된 장치/Job·현재 기본값은 코드에서 추가한다. 시작 로그는 역할별SHA256만 남긴다. 파일 내용/해시는 시작 시 스냅샷이며 파일 수정만으로 실행 중 요청은 바뀌지 않는다.
+- 확인 횟수2/cooldown300과 기존 실행/발송 한도를 기본으로 유지했다. 신규 MonitorCreate 기본값과 native schema는 설정을 반영하며 명시 인자는 우선한다. 기존 Job 값은 유지한다. 재시작 후 새 기본값 때문에 같은 키의 생략 인자 재시도가409가 되는 실패도 재현해, 기존 Job 기본값 스냅샷으로 중복 비교하도록 수정했다. 실제 Scheduler 동시 한도/주기 질의 timeout·SMS 한도/장치 선택 설정을 서비스에 연결했다. 인증/재발송 금지/상태 전이/도구·증거 검증은 코드에 유지한다.
+- TDD 최초 신규 테스트는 runtime_settings 모듈 부재로 수집 실패했다. 신규/기존 Job 보존·명시 override·같은 키 재시도, 경로/cwd·캐시/해시·미지원/누락/빈 파일/템플릿·비밀값 오류 비노출·시작 차단,4종 프롬프트의 실제 SDK 요청 반영, 설정된 Scheduler/SMS 한도 및 정적 경로404를 검증했다. 집중 `.venv/bin/python -m pytest server/tests/test_runtime_settings.py server/tests/test_runtime_integration.py server/tests/test_llm_config.py server/tests/test_monitor_jobs.py server/tests/test_monitor_periodic.py server/tests/test_agent.py server/tests/test_analysis.py server/tests/test_monitor_evaluator.py server/tests/test_sms.py server/tests/test_agent_sms.py -q --tb=short` →288 passed,1 warning(10.59s). 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` →526 passed,1 warning(29.28s), 기존 Starlette/httpx deprecation이다. 신규31건을 포함한다.
+- docs/runtime-configuration.md에 필드/범위·파일·변수·우선순위/재시작/배포·기존Job정책을 기록하고 README/AGENTS/.env.example을 연결했다. 프런트엔드 변경 없음. git diff --check와 shipped runtime/prompt 파싱 검증 통과. 실제 로컬 Qwen/Android/SMS·운영 서버 재시작/DB 반영은 NOT RUN. 매회 감시 결과 웹 표시·조건부 SMS 액션은 이번 작업 범위에서 추가하지 않았다. 기존 사용자 변경은 보존했다.
+
+## 2026-10-31 — 주기 감시 실행 후 웹 무변화 원인 진단
+
+- 사용자 질문은 3분 간격/30분 phone001 감시가 등록되고 단말 촬영·추론까지 했는데 웹 변화가 없는 이유다. TASKS/PROGRESS, PeriodicMonitor→QueryService→ConditionEvaluator→MonitorAlerts 및 웹 타임라인/감시 렌더링을 확인했다. 관련 E-17/18, SRV-004/005/006, WEB-001/002/003. 설정된 로컬 DB는 SQLite URI mode=ro로만 읽었으며 원문 답변/조건/전화번호/키는 출력하지 않았다.
+- 해당 Job은 12:30:44~13:00:44 KST, interval180/confirmations2. 12:33:55 KST 평가는true,12:37:09 평가는false, should_alert는 둘 다0, 생성 알림0건이다. 두 check는done/error_code없음이며 답변 및 촬영시각이 있다. 따라서 확인한 기록에서 통신 결과 수신이나 주기 실행 실패가 아니라 연속2회 조건을 충족하지 않은 상태다. 로컬 DB 외의 배포/실기기 상태는 별도 확인하지 않았다.
+- 주기 질의 답변은 queries/monitor_checks/monitor_runs에 저장하며 report/event messages에는 추가하지 않는다. 웹 장치 최근 분석/타임라인은 reports API만 사용한다. 감시 카드도 상태/주기/시작·만료/다음 확인만 렌더링하고 last_condition_state/last_evaluated_at/확인횟수/매회 답변을 표시하지 않는다. 알림 SSE 역시 알림 변경 신호이며 매회 실행 결과를 나타내지 않는다. 따라서 알림이 없는 검사도 사용자가 관찰할 수 있도록 별도 가시성 보완이 필요하지만 알림 기본값을 임의 변경하거나 query_result를 가짜 report로 저장하지 않았다.
+- 변경은 진단 인수인계 문서만이다. 내용 검토·git diff --check 통과. Python/브라우저/실제 LLM·장치 재실행은 NOT RUN(읽기 전용 진단). 운영 DB/감시 상태·정책·제품 코드는 수정하지 않았다.
+
+## 2026-10-31 — 주기 확인형 감시 등록 의도 판별 누락 수정
+
+- 사용자 질문 '3분 마다 phone001에서 사람이 감지되는지 확인해서 알려줘. 종료는 30분 동안만.'의 TOOL_NOT_ALLOWED를 재현했다. intent가 명시 감시 등록 또는 '~면/때 알려줘'만 create로 인식해 '감지되는지 확인해서 알려줘'는 None이었다. MonitorTools가 실제 등록 도구를 거절하고 monitor.active가 false라 모델의 권한/설정 추측이 일반 조회 답변으로 노출됐다. 실제 인증 오류라는 근거는 없다. 관련 E-19, SRV-004/006, WEB-003, NFR-002/007.
+- TDD: get_devices→native create_monitor_job→실제 MonitorService 저장을 사용자 문장으로 검사해 변경 전 DB0건 실패를 확인했다. 명시 시간 주기와 확인/관찰/감시/분석+알려줘/해줘 지시를 create로 분류하도록 최소 수정했다. 기존 부정/예시/설명/과거 기록 거절과 장치·기간·간격·소유권 검증은 유지한다. 회귀는 phone001, periodic_query,180초 간격,1800초 기간 및 실제 Job ID 영수증을 확인하며 모델의 근거 없는 권한 문제 문구가 최종 답변에 남지 않음을 검증한다.
+- 집중 `.venv/bin/python -m pytest server/tests/test_agent_monitor.py server/tests/test_agent.py server/tests/test_monitor_periodic.py -q --tb=short` →87 passed,1 warning(3.80s). 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` →495 passed,1 warning(28.86s), 기존 Starlette/httpx deprecation이다. git diff --check 통과. 임시 DB·SDK MockTransport만 사용하며 실제 Android/로컬 Qwen·운영 서버 등록/3분 주기 실측은 NOT RUN. UI/프로토콜/DB 스키마 변경 없음. 반영에 서버 재시작 필요. 기존 사용자 변경은 보존했다.
+
+## 2026-10-31 — SMS 다중 접속 폰 이름순 자동 선택
+
+- 사용자가 접속 폰이 여러 대면 아무 폰(예: 이름순)으로 발송하도록 요청했다. 기존 단일 연결만 허용한 정책을 E-20 후속 사용자 권한으로 변경했다. 관련 SRV-001/006, WEB-003, NFR-002/007. WS 명세/DB 스키마/프런트엔드는 변경하지 않는다.
+- 장치 미지정 또는 접속된 폰 요청은 실제 연결+hello 완료+sms_v1 승인 후보를 이름순(casefold/앞뒤 공백 제거), 같은 이름은 ID순으로 선택한다. 이름 없음은 이름 있는 장치 뒤에서 ID순이다. 오프라인/SMS 미지원은 제외하고 특정 ID/이름의 지시는 기존처럼 그 장치만 허용한다. 원장/발송 직전 검증·자동 재발송 금지는 유지한다.
+- TDD: 이름순/동명/빈 이름/오프라인·미지원 제외 신규5건의 실패를 확인한 후 수정했다. 기존 다중 접속 거절 검사는 새 선택 정책 검사로 바꾸고, 일일한도 검사는 자동 선택 후에도 한도로 차단되는 것을 확인하도록 수정했다. 집중 `.venv/bin/python -m pytest server/tests/test_agent_sms.py server/tests/test_sms.py server/tests/test_agent.py -q --tb=short` →72 passed,1 warning(0.98s). 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` →491 passed,1 warning(28.73s), 기존 Starlette/httpx deprecation이다. git diff --check 통과. 실제 Android/SIM/로컬 Qwen·문자 발송은 NOT RUN. 반영에 서버 재시작이 필요하다. 기존 사용자 변경은 보존했다.
+
+## 2026-10-31 — SMS '현재 접속된 폰' 해석 수정
+
+- 사용자 신고: phone001 명시 발송은 성공하지만 '현재 접속된 폰으로 … 문자 보내'는 실패. 기존 send_sms 가드가 ID 없는 요청을 등록 장치 전체 건수로 판단해 오프라인 등록 장치가 있어도 단일 온라인을 선택하지 못했다. 모델에도 해당 표현을 검증된 device_id로 전달하거나 SMS 도구 호출을 지정하지 않았다. 실제 운영 로그/로컬 Qwen 실패 응답은 확보하지 않았으며 코드 경로를 합성으로 재현했다. 관련 E-20, SRV-001/006, WEB-003, NFR-002/007.
+- TDD: 온라인 소켓1개+다른 등록 장치1개에서 사용자와 같은 문장의 native SMS 실행을 검사해 수정 전 done 대신 error 실패를 확인했다. SmsTools.resolve_device는 접속/연결된 폰 표현에 실제 hello 완료 활성 소켓을 사용하고, 등록 ID/이름의 명시 지시는 대체하지 않는다. 단일 대상만 system 지시/device_id enum으로 전달하고 실제 send_sms 전까지 native 도구 지정을 유지한다. 발송 직전 동일 해석을 재검증해 선택 도중 연결 변경 시 다른 폰으로 전송하지 않는다.
+- 회귀: 단일 연결·오프라인 등록 공존, 온라인 다수·0대 차단, 명시 오프라인/다른 모델 대상의 대체 발송 차단. SMS/Agent SMS/기존 Agent 집중67건 통과(0.91s). 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` →486 passed,1 warning(28.82s), 기존 Starlette/httpx deprecation이다. git diff --check 통과. 프런트엔드/WS 계약/DB 스키마는 변경하지 않았으며 기존 사용자 변경을 보존했다. 실제 Android/SIM 발송·로컬 Qwen/운영 서버 반영은 NOT RUN. 서버 재시작이 필요하다.
+
+## 2026-10-31 — Agent 즉시 SMS 도구 및 서버 sms_v1 구현 (E-20)
+
+- 사용자가 외부 Android 구현 완료를 알리고 Agent calling용 도구를 요청했다. AGENTS/TASKS/PROGRESS·공유 SMS 계약·기존 Agent Registry/WS/DB를 확인하고 E-20을 사용자 구현 승인으로 채택했다. 기존 최우선 wire 명세에는 선택 확장 참조를 추가했다. 관련 SRV-001/002/004/005/006, WEB-003, NFR-002/007, SMS-P-01~10/12 및 기존 P-01~15다. Android/감시 SMS 액션은 구현하지 않았다.
+- sms.py에 요청/결과 영속 원장, 장치+명령+요청 매칭, COMMIT 후 결과 ACK·중복/충돌, unknown→늦은 확정 결과, 시작/단절/교체/5초ACK·120초결과 타임아웃 복구를 구현했다. 명령은 저장 후1회만 전송하며 연결 복구/Agent 중지/재시작에 재발송하지 않는다. DB 스키마는 additive이며 DELETE /messages로 SMS 원장을 지우지 않는다. 구형 장치는 SMS 협상 없이 기존 기능을 유지한다.
+- agent_sms.py와 기존 native Registry에 send_sms(device_id,to,text)/get_sms_status(request_id)를 추가했다. 현재 사용자 지시의 명시적 즉시 발송·단일 번호·등록 발송 장치·인용 본문을 검사하고 조건부/예약/부정/자료 유래 발송을 차단한다. 국내010 정규화,1~500코드포인트, 장치당 동시1건/최근1시간5건/24시간20건 정책이다. 관리자+turn_id 키로 같은 턴의 모델/HTTP 재시도를 중복 방지하며 다른 턴의 같은 번호·본문 unknown 재발송도 명시적인 중복 가능성 동의 전 차단한다. turn_id 없는 외부 API 재요청은 새 요청이므로 README에 안정적인 키 전달을 명시했다.
+- Agent 답변은 모델의 성공 주장 대신 원장 기반 SMS 영수증을 사용하고 도구 미실행을 성공으로 표시하지 않는다. 웹 출처는 실제 요청 ID·장치·미확정/수락/발송 상태만 표시하고 번호/본문은 싣지 않는다. sent와 수신 도착/열람은 구분한다. README에 도구 예시·배포/재접속·한도·한계, 공유 명세에 서버 지원 상태를 반영했다.
+- TDD 최초 test_sms.py 수집은 sms 모듈 부재로 실패했다. 구현 후 번호 뒤 한국어 조사 경계와 '중복 가능성 동의' 의도 판별 충돌의 집중 실패를 수정했다. 합성 WS/임시 DB/실제 SDK+MockTransport로 인증된 HTTP /agent→native Tool→WS 명령→장치 결과→DB COMMIT ACK, 중복/충돌/소유권/미지원/권한 철회/관찰 지시 주입·미실행 거짓 성공, 원장 복구·ACK 유실/역순·unknown 늦은 해소, 저장 실패 롤백·일일/시간 한도·Agent 취소를 검증했다.
+- 집중 `.venv/bin/python -m pytest server/tests/test_sms.py server/tests/test_agent_sms.py server/tests/test_agent.py server/tests/test_visual_queries.py -q --tb=short` → 78 passed, 1 warning (1.89s). 후속 error_code 비문자 타입 보완 후 SMS/Agent SMS/기존 payload 진단 집중 →60 passed,1 warning(0.59s). 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **484 passed,1 warning(28.53s)**. 기존 Starlette/httpx deprecation 경고다. 새 SMS/Agent SMS 회귀37건을 포함한다.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py` →1280/390 각각51 passed, failures=[] (총102). 합성 API/SSE로 SMS unknown 요청 ID·재발송 없음 및 sent/수신확인 구분과 기존 대화·감시·취소/지우기/로그아웃을 확인했다. Node 문법(app.js/agent_ui.js)·git diff --check 통과. sandbox TestClient 정지 이후 승인된 sandbox 밖에서 테스트했고 임시 DB/합성 장치만 사용했다.
+- NOT RUN: 실제 Android/SIM/분할SMS·통신망/화면꺼짐·단말강제종료, 실제 로컬 Qwen의 SMS 도구 선택, 운영DB 마이그레이션/서버 재시작·외부 WSS 트래픽/장시간 인수. 현재 프로세스의 LOCAL_LLM_API_KEY 설정 여부는 false이며 키 값은 출력하지 않았다. 실제 SMS는 발송하지 않았다. 적용에는 서버 재시작과 장치 재접속·웹 새로고침이 필요하다. '상황 발생 시 번호로 전달'의 감시 SMS 액션은 이번 즉시 도구와 별도 후속이다. 기존 사용자 미커밋 UI·테마/문서 변경은 보존했다.
+
+## 2026-10-31 — Android 개발 공유용 SMS 프로토콜 문서
+
+- 사용자는 Android 앱 선행 구현 후 서버 구현을 진행할 예정이며 외부 개발자에게 전달할 MD를 요청했다. 기존 E-20 초안과 TASKS/PROGRESS를 읽고 docs/edge_vlm_sms_protocol_v1.0.md를 작성했다. 관련 SRV-001/002/004/005/006, WEB-003, NFR-002/007 확장 및 기존 P-01~15 회귀 기준을 유지한다.
+- 단독 전달용으로 공통 envelope·인증·sms_v1 협상·명령/수락/성공/실패/결과 ACK/error 전체 JSON, 영속 중복 방지·unknown 해소·결과 재전송·인수/인계 항목을 담았다. 현재 서버는 미지원이므로 확장 가능한 테스트 서버로 Android를 먼저 검증해야 함을 명시했다. 장치 결과 대기120초 및 결과 재전송5→10→20→30초를 구체화하고 기존 제안/E-20에서 공유본을 연결했다.
+- 제품 코드/기존 wire 명세/Android 앱 변경 및 실제 문자 발송은 없다. Python 테스트/브라우저/실기기/SMS 인수는 NOT RUN (문서만 작성). JSON 예시8건 파싱·전체 envelope 필드 검사, 문서 링크 및 git diff --check 통과. 기존 사용자 변경은 보존했다.
+
+## 2026-10-31 — 스마트폰 SMS 발송 프로토콜 제안 (E-20)
+
+- 사용자 요청은 설계만이며 구현 금지다. AGENTS/TASKS/PROGRESS, 기존 WebSocket v1.0, E-01~19 및 감시 Job 연계를 확인했다. 관련 P-01/02/05/11/12/13/15, SRV-001/002/004/005/006, WEB-003, NFR-002/007을 명시하고 SMS 자체는 신규 확장으로 구분했다.
+- docs/sms-websocket-proposal.md에 sms_v1 양방향 협상, sms_send/sms_result 예시·검증, 수락/COMMIT ACK, 장치 영속 중복 방지·결과 재전송·자동 재발송 금지, unknown 대조와 sent의 한계를 제안했다. 개인정보 금지 및 ACK/재전송 예외 등 기존 계약 변경점을 명시했다. docs/decisions.md E-20은 승인 대기이며 기존 v1.0 본문/제품 코드/Android는 수정하지 않았다.
+- 향후 Agent/감시의 조건·수신번호·발송 장치 구분, 발생별 중복 방지, 서버 정책 및 외부 단말 인수 항목을 기록했다. SMS-P-01~12와 전체 회귀는 구현 후 대상이며 현재 Python 테스트/브라우저/실제 SMS/실기기 검증 모두 not run (문서 초안만 작성). 문서 내용·상대 링크, JSON 예시5건 파싱 및 git diff --check 통과. 기존 작업 트리 변경은 보존했다.
+
+## 2026-10-30 — 관리자 UI 다크모드
+
+- 사용자 요청 WEB-001/002/003, NFR-008. AGENTS/TASKS/PROGRESS와 기존 색상·헤더·브라우저 runner를 확인했다. 신규 `web/theme.js`를 head에서 CSS보다 먼저 실행해 저장된 light/dark 선택 또는 초기 prefers-color-scheme을 적용한다. 헤더 ☾/☀ 버튼은 aria-label/title/pressed를 갱신하고 edge_theme에 선택을 저장한다. 수동 선택 전에는 OS 변경을 따라가며, 저장값 오류/접근 차단은 테마 스크립트 안에서 처리한다. 로그인/로그아웃·질문/감시 상태를 건드리지 않는다.
+- `web/styles.css`에 다크 토큰·대화/장치/오프라인/감시/알림/타임라인/보조 기능/로그인/팝업/입력·포커스 스타일을 적용했다. 실제 warning/critical의 의미와 강조는 유지한다. 안내 이미지 원본은 보존하고 다크에서는 invert/hue-rotate와 screen 합성으로 밝은 도식/문자만 보이게 한다. 모바일에서는 테마 버튼을 제목 옆에 배치한다. HTML 테마 스크립트 및 CSS 캐시는 theme1이며 백엔드/제품 app.js/API·WS/LLM/Job 변경은 없다.
+- TDD: `server/tests/browser/theme_bootstrap.cjs` 최초 실행은 신규 theme.js 부재로 ENOENT 실패를 확인했다. 구현 후 early bootstrap, OS 전환, 수동 우선, 저장/재실행 복원, 잘못된 값·저장소 접근 실패의 테마 전환을 Node vm으로 검증했다. 색상/문구를 고정하는 테스트는 추가하지 않았다. 대시보드에는 시스템 반영·토글 저장·입력/장치 상태 보존·접근성 상태·왕복 전환5개를 추가했다.
+- runner는 테마 스크립트도 인라인하며 합성 저장소를 head에서 먼저 제공한다. --dark는 CDP의 실제 prefers-color-scheme을 에뮬레이션하며 테마별 캡처를 구분한다. 라이트/다크 각각 `--dashboard`에서1366×768/1920×1080/1024×900/768×1024/390×844 **34/34/30/31/31 passed**(각160), 기본 Agent1280/390 각각49건(테마당98), `--monitor` 각각39건(테마당78) 통과했다. 합계672건, failures=[]다. Node 테마 회귀 및 JS 문법(theme/app/dashboard_ui), runner py_compile 통과. 다크1366 안내·Agent1280 대화/출처·모바일 critical/감시 화면 캡처를 직접 확인했다.
+- 관련 API `.venv/bin/python -m pytest server/tests/test_m2_web.py server/tests/test_m2_dashboard.py server/tests/test_m2_admin_history.py server/tests/test_monitor_alerts.py server/tests/test_agent.py -q --tb=short` → **59 passed, 1 warning (6.68s)**. 기존 Starlette/httpx deprecation이다. 검증은 승인된 샌드박스 밖 Chromium+합성 API/SSE 및 임시 DB/모의 LLM이다. 전체 Python/실제 운영 브라우저·장치/LLM 검증은 not run (프런트엔드 테마 변경). git diff --check 통과. 기존 변경/이미지 원본은 보존했다.
+
 ## 2026-10-30 — 가운데 안내 이미지 시각적 확대
 
 - 사용자 요청 WEB-001에 따라 빈 대화일 때만 CSS :has로 대화 영역의 높이 제한을 풀고 패딩을16→6px로 줄였다. 안내 이미지는 가로폭을 활용하며 최대높이 min(56vh,600px), contain/원본 비율을 유지한다. 기존 낮은 데스크톱/모바일의 작은 이미지 높이 제한은 제거했다. 1366에서는 이전 대비 약2배 크기로 표시되며 질문 입력은 이미지 아래에서 페이지 스크롤로 접근한다. 대화 시작 후에는 기존 대화 높이 제한으로 돌아간다. 배경 합성·원본/확대 링크·JS/백엔드는 그대로다. CSS 캐시 intro-large.

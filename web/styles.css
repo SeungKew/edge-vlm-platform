@@ -149,9 +149,15 @@ details { margin-top: 0.6rem; } details pre { max-height: 50vh; overflow: auto; 
 
 /* Text-only dashboard: existing controls, transports and data bindings are retained. */
 :root {
+  color-scheme: light;
   --navy: #0f1e36; --ink: #17243a; --muted: #586981; --line: #dce4ef;
   --blue: #1765e8; --blue-soft: #eaf2ff; --surface: #fff;
   --critical: #c72232; --warning: #a95c06;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --navy: #0c1526; --ink: #e4ecf7; --muted: #a8b7cd; --line: #34445d;
+  --surface: #141e30; --blue-soft: #182c4d; --critical: #ff7b86; --warning: #ffc064;
 }
 * { box-sizing: border-box; }
 body { background: #f3f6fb; color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif; line-height: 1.5; }
@@ -172,6 +178,7 @@ input, select, textarea { border: 1px solid #c7d3e3; border-radius: 8px; backgro
 .brand-name { color: #fff; text-shadow: 0 2px 12px #75b6ff40; }
 .brand-descriptor { color: #edf5ff; font-size: .75em; font-weight: 800; letter-spacing: -.04em; }
 #topbar button { background: #24354f; border: 1px solid #435169; border-radius: 8px; padding: 6px 10px; }
+#theme-toggle { min-width: 36px; font-size: 1rem; line-height: 1.2; }
 #topbar .muted { color: #bac9dd; font-size: .7rem; }
 #online-count { background: #24354f; color: #dbe8ff; border: 1px solid #435169; font-size: .74rem; white-space: nowrap; }
 #live-clock { font-size: .85rem; white-space: nowrap; }
@@ -318,7 +325,7 @@ dialog { border: 1px solid var(--line); border-radius: 16px; max-height: 85vh; o
 @media (max-width: 768px) {
   main { padding: 12px; }
   #topbar { padding: 10px 12px; flex-wrap: wrap; gap: 7px; }
-  #topbar h1 { flex-basis: 100%; font-size: 1.5rem; gap: 6px; }
+  #topbar h1 { flex-basis: calc(100% - 48px); flex-grow: 1; font-size: 1.5rem; gap: 6px; }
   #topbar h1::before { font-size: 1.1rem; margin-right: 0; }
   #poll-info { flex-basis: auto; }
   #topbar button { padding: 5px 7px; }
@@ -350,3 +357,64 @@ dialog { border: 1px solid var(--line); border-radius: 16px; max-height: 85vh; o
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Dark surfaces keep the AI workspace and actual alarm severity distinct. */
+:root[data-theme="dark"] body { background: #0b1220; }
+:root[data-theme="dark"] button,
+:root[data-theme="dark"] input,
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] textarea { background: #1b2940; border-color: var(--line); color: var(--ink); }
+:root[data-theme="dark"] button:hover { background: #263a57; border-color: #6983a9; }
+:root[data-theme="dark"] input::placeholder,
+:root[data-theme="dark"] textarea::placeholder { color: #a3b2c8; opacity: 1; }
+:root[data-theme="dark"] :focus-visible { outline-color: #8bbdff; }
+:root[data-theme="dark"] .dev-card,
+:root[data-theme="dark"] .monitor-item { background: #19263b; border-color: var(--line); }
+:root[data-theme="dark"] .dev-card.offline { background: #172131; color: #b2bfd1; }
+:root[data-theme="dark"] .dev-card:hover,
+:root[data-theme="dark"] .timeline-card .report-row:hover { background: #223653; }
+:root[data-theme="dark"] .dev-card.dev-alert { border-color: var(--critical); }
+:root[data-theme="dark"] .chip,
+:root[data-theme="dark"] .monitor-badge,
+:root[data-theme="dark"] #report-rows td:nth-child(3) { background: #2b3b53; color: #d8e5f6; }
+:root[data-theme="dark"] #agent-card { background: linear-gradient(160deg, #172c4b, #141e30 40%); border-color: #3e6090; }
+:root[data-theme="dark"] #agent-card .section-kicker,
+:root[data-theme="dark"] .agent-subtitle,
+:root[data-theme="dark"] .agent-exchange h3 { color: #9fc9ff; }
+:root[data-theme="dark"] #agent-messages { background: #101c30; border-color: #344c70; }
+/* Screen blends the inverted pale background away while preserving readable lines. */
+:root[data-theme="dark"] #agent-empty img { filter: brightness(1.06) contrast(1.1) invert(1) hue-rotate(180deg); mix-blend-mode: screen; }
+:root[data-theme="dark"] .agent-exchange { border-color: var(--line); }
+:root[data-theme="dark"] .agent-question { background: #1765e8; color: #fff; }
+:root[data-theme="dark"] .agent-answer { background: #1b2a42; border-color: #354b6b; }
+:root[data-theme="dark"] .agent-sources { color: #bfcee3; border-color: #658ac2; }
+:root[data-theme="dark"] .agent-examples button { background: #192b46; color: #c4dcff; border-color: #3c567b; }
+:root[data-theme="dark"] .agent-input-row { background: #101c30; border-color: #608cc8; }
+:root[data-theme="dark"] #agent-send,
+:root[data-theme="dark"] #analysis-btn,
+:root[data-theme="dark"] #ask-btn { background: #1765e8; color: #fff; border-color: #508bf0; }
+:root[data-theme="dark"] #alert-panel[data-severity="critical"] { background: linear-gradient(#351e2b, #141e30 100px); }
+:root[data-theme="dark"] #alert-panel[data-severity="warning"] { background: linear-gradient(#342a1b, #141e30 100px); }
+:root[data-theme="dark"] .alert-row.critical { background: #3a2130; }
+:root[data-theme="dark"] .alert-row.warning { background: #382d1c; }
+:root[data-theme="dark"] .alert-content summary { color: #c1cfe1; }
+:root[data-theme="dark"] #alert-empty::before { background: #18392f; color: #9ddcc5; }
+:root[data-theme="dark"] .monitor-item.unread { background: #192d48; border-left-color: #83b6fb; }
+:root[data-theme="dark"] .timeline-card .report-row { border-color: #435775; }
+:root[data-theme="dark"] .timeline-card .report-row::before { background: #8eaed7; box-shadow: 0 0 0 3px #141e30; }
+:root[data-theme="dark"] .legacy-tools > summary { background: #1d2b41; border-color: var(--line); color: #ceddf1; }
+:root[data-theme="dark"] #query-answer,
+:root[data-theme="dark"] #analysis-answer,
+:root[data-theme="dark"] .kvs,
+:root[data-theme="dark"] details pre { background: #101a2b; border-color: var(--line); color: var(--ink); }
+:root[data-theme="dark"] .kvs dt { color: var(--muted); }
+:root[data-theme="dark"] dialog { background: var(--surface); color: var(--ink); }
+:root[data-theme="dark"] dialog::backdrop { background: #0009; }
+:root[data-theme="dark"] .snippet,
+:root[data-theme="dark"] th,
+:root[data-theme="dark"] td { border-color: var(--line); }
+:root[data-theme="dark"] .error,
+:root[data-theme="dark"] .agent-turn-status.error { color: #ffadb6; }
+:root[data-theme="dark"] .agent-turn-status { color: #b3c7e1; }
+:root[data-theme="dark"] .bottombar .danger { background: #2b2030; color: #ffadb6; border-color: #825166; }
+:root[data-theme="dark"] .danger:disabled { background: #333c4b; color: #a7b0bf; }

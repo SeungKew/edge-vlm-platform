@@ -11,6 +11,7 @@ class ConnectionManager:
         self._lock = asyncio.Lock()
         self._sockets: dict[str, WebSocket] = {}
         self._hello_done: set[str] = set()
+        self._extensions: dict[str, set[str]] = {}
 
     async def register(self, device_id: str, ws: WebSocket) -> WebSocket | None:
         """Store new socket; return evicted old socket (caller closes it with 1008)."""
@@ -18,14 +19,21 @@ class ConnectionManager:
             old = self._sockets.get(device_id)
             self._sockets[device_id] = ws
             self._hello_done.discard(device_id)
+            self._extensions.pop(device_id, None)
             return old if old is not ws else None
 
-    async def mark_hello(self, device_id: str, ws: WebSocket) -> bool:
+    async def mark_hello(self, device_id: str, ws: WebSocket, *, extensions: set[str] | None = None) -> bool:
         async with self._lock:
             if self._sockets.get(device_id) is not ws:
                 return False
             self._hello_done.add(device_id)
+            self._extensions[device_id] = set(extensions or ())
             return True
+
+    async def supports(self, device_id: str, ws: WebSocket, extension: str) -> bool:
+        async with self._lock:
+            return (self._sockets.get(device_id) is ws and device_id in self._hello_done
+                    and extension in self._extensions.get(device_id, set()))
 
     async def is_ready(self, device_id: str, ws: WebSocket | None = None) -> bool:
         async with self._lock:
@@ -48,5 +56,6 @@ class ConnectionManager:
             if self._sockets.get(device_id) is ws:
                 del self._sockets[device_id]
                 self._hello_done.discard(device_id)
+                self._extensions.pop(device_id, None)
                 return True
             return False
