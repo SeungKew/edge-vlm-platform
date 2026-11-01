@@ -21,8 +21,24 @@ class PendingQueue(context: Context, filename: String = "pending_messages.json")
             try {
                 val jsonStr = file.readText(Charsets.UTF_8)
                 val jsonArray = JSONArray(jsonStr)
+                var modified = false
                 for (i in 0 until jsonArray.length()) {
-                    items.add(jsonArray.getJSONObject(i))
+                    val item = jsonArray.getJSONObject(i)
+                    if (item.optString("type") == "event") {
+                        val payload = item.optJSONObject("payload")
+                        if (payload != null) {
+                            val code = payload.optString("event_code", "")
+                            val sanitized = sanitizeEventCode(code)
+                            if (code != sanitized) {
+                                payload.put("event_code", sanitized)
+                                modified = true
+                            }
+                        }
+                    }
+                    items.add(item)
+                }
+                if (modified) {
+                    save()
                 }
             } catch (e: Exception) {
                 e.printStackTrace()

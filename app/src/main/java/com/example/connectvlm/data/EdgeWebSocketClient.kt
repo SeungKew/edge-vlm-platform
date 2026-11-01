@@ -7,6 +7,12 @@ import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.example.connectvlm.data.photo.PhotoCaptureCommand
+import com.example.connectvlm.data.sms.SmsCommand
+import com.example.connectvlm.data.sms.SmsDispatcher
+import com.example.connectvlm.data.sms.SmsExecutionState
+import com.example.connectvlm.data.sms.SmsLedger
+import com.example.connectvlm.data.sms.SmsResultRecord
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -35,9 +41,13 @@ enum class ConnectionState {
 class EdgeWebSocketClient(
     private val context: Context,
     private val pendingQueue: PendingQueue,
+    var smsLedger: SmsLedger? = null,
+    var smsDispatcher: SmsDispatcher? = null,
     private val onStateChanged: (ConnectionState) -> Unit,
     private val onLogMessage: (String) -> Unit = {},
-    private val onQueryReceived: (requestId: String, queryMessageId: String, prompt: String, expiresAt: String?) -> Unit
+    private val onQueryReceived: (requestId: String, queryMessageId: String, prompt: String, expiresAt: String?) -> Unit,
+    private val onSmsProcessed: ((SmsCommand, SmsResultRecord) -> Unit)? = null,
+    private val onPhotoCaptureReceived: ((PhotoCaptureCommand) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "EdgeWebSocketClient"
@@ -45,6 +55,7 @@ class EdgeWebSocketClient(
     }
 
     private val okHttpClient = OkHttpClient.Builder()
+        .pingInterval(15, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -66,9 +77,16 @@ class EdgeWebSocketClient(
             mainHandler.post { onStateChanged(value) }
         }
 
+    var isSmsExtensionEnabled: Boolean = false
+        private set
+
+    var isPhotoExtensionEnabled: Boolean = false
+        private set
+
     private var isUserDisconnected = false
     private var reconnectAttempt = 0
     private var heartbeatTask: ScheduledFuture<*>? = null
+    private var smsRetransmitTask: ScheduledFuture<*>? = null
 
     private fun log(message: String) {
         Log.d(TAG, message)
@@ -86,6 +104,9 @@ class EdgeWebSocketClient(
     fun disconnect() {
         isUserDisconnected = true
         stopHeartbeat()
+        stopSmsRetransmitScheduler()
+        isSmsExtensionEnabled = false
+        isPhotoExtensionEnabled = false
         log("사용자에 의한 연결 해제")
         webSocket?.close(1000, "User disconnected")
         webSocket = null
@@ -145,6 +166,9 @@ class EdgeWebSocketClient(
 
     private fun handleDisconnect() {
         stopHeartbeat()
+        stopSmsRetransmitScheduler()
+        isSmsExtensionEnabled = false
+        isPhotoExtensionEnabled = false
         connectionState = ConnectionState.DISCONNECTED
         webSocket = null
 
@@ -168,8 +192,8 @@ class EdgeWebSocketClient(
 
     private fun sendHello() {
         val payload = JSONObject().apply {
-            put("app_version", "0.1.0")
-            put("capabilities", JSONArray(listOf("report", "event", "query")))
+            put("app_version", "1.1.0")
+            put("capabilities", JSONArray(listOf("report", "event", "query", "sms_v1", "photo_v1")))
             put("vlm_model", vlmModelName)
         }
         val envelope = createEnvelope("hello", payload)
@@ -188,6 +212,20 @@ class EdgeWebSocketClient(
     private fun stopHeartbeat() {
         heartbeatTask?.cancel(true)
         heartbeatTask = null
+    }
+
+    private fun startSmsRetransmitScheduler() {
+        stopSmsRetransmitScheduler()
+        smsRetransmitTask = scheduler.scheduleWithFixedDelay({
+            if (connectionState == ConnectionState.READY && isSmsExtensionEnabled) {
+                flushPendingSmsResults()
+            }
+        }, 5, 5, TimeUnit.SECONDS)
+    }
+
+    private fun stopSmsRetransmitScheduler() {
+        smsRetransmitTask?.cancel(true)
+        smsRetransmitTask = null
     }
 
     private fun sendBatteryStatus() {
@@ -227,37 +265,76 @@ class EdgeWebSocketClient(
         }
     }
 
+    private fun flushPendingSmsResults() {
+        val pendingResults = smsLedger?.getPendingResultsToRetransmit() ?: return
+        for (res in pendingResults) {
+            log("미확인 SMS 결과 재전송 시도 (req_id=${res.requestId.take(8)}..., 시도=${res.sendAttemptCount + 1})")
+            sendSmsResult(res)
+        }
+    }
+
     private fun handleIncomingMessage(text: String) {
         try {
             val msg = JSONObject(text)
             val type = msg.optString("type")
-            val requestId = msg.optString("request_id")
+            val requestId = if (msg.has("request_id") && !msg.isNull("request_id")) msg.optString("request_id") else null
             val messageId = msg.optString("message_id")
 
             when (type) {
                 "hello_ack" -> {
                     connectionState = ConnectionState.READY
                     val intervalSec = msg.optJSONObject("payload")?.optLong("heartbeat_interval_sec", 30L) ?: 30L
-                    log("▼ [수신] hello_ack (상태: READY, 하트비트: ${intervalSec}s)")
+
+                    // Check enabled_extensions for sms_v1 and photo_v1
+                    val extensions = msg.optJSONObject("payload")?.optJSONArray("enabled_extensions")
+                    isSmsExtensionEnabled = false
+                    isPhotoExtensionEnabled = false
+                    if (extensions != null) {
+                        for (i in 0 until extensions.length()) {
+                            when (extensions.optString(i)) {
+                                "sms_v1" -> isSmsExtensionEnabled = true
+                                "photo_v1" -> isPhotoExtensionEnabled = true
+                            }
+                        }
+                    }
+
+                    val smsStatusText = if (isSmsExtensionEnabled) "SMS확장(sms_v1): 승인" else "SMS확장: 미승인"
+                    val photoStatusText = if (isPhotoExtensionEnabled) "사진확장(photo_v1): 승인" else "사진확장: 미승인"
+                    log("▼ [수신] hello_ack (상태: READY, 하트비트: ${intervalSec}s, $smsStatusText, $photoStatusText)")
+
                     sendBatteryStatus()
                     startHeartbeat(intervalSec)
                     flushPendingQueue()
+
+                    if (isSmsExtensionEnabled) {
+                        startSmsRetransmitScheduler()
+                        flushPendingSmsResults()
+                    }
                 }
 
                 "query" -> {
                     val payload = msg.optJSONObject("payload")
                     val prompt = payload?.optString("prompt") ?: ""
                     val expiresAt = payload?.optString("expires_at")
+                    val reqId = requestId ?: ""
 
-                    log("▼ [수신] query (req_id=${requestId.take(8)}..., prompt=\"$prompt\")")
+                    log("▼ [수신] query (req_id=${reqId.take(8)}..., prompt=\"$prompt\")")
 
                     // 1. Send immediate ACK (< 5s)
-                    sendAck(queryMessageId = messageId, requestId = requestId)
+                    sendAck(queryMessageId = messageId, requestId = reqId)
 
                     // 2. Pass to handler
                     mainHandler.post {
-                        onQueryReceived(requestId, messageId, prompt, expiresAt)
+                        onQueryReceived(reqId, messageId, prompt, expiresAt)
                     }
+                }
+
+                "sms_send" -> {
+                    handleSmsSend(msg, messageId, requestId)
+                }
+
+                "photo_capture" -> {
+                    handlePhotoCapture(msg, messageId, requestId)
                 }
 
                 "ack" -> {
@@ -266,6 +343,10 @@ class EdgeWebSocketClient(
                     log("▼ [수신] ack (ack_msg_id=${ackMsgId?.take(8)}..., status=$status)")
                     if (!ackMsgId.isNullOrEmpty()) {
                         pendingQueue.drop(ackMsgId)
+                        val acked = smsLedger?.markServerAckReceived(ackMsgId, requestId) ?: false
+                        if (acked) {
+                            log("▼ [수신] sms_result 접수 확인 완료 (ack_msg_id=${ackMsgId.take(8)}...)")
+                        }
                     }
                 }
 
@@ -284,12 +365,225 @@ class EdgeWebSocketClient(
         }
     }
 
-    fun sendAck(queryMessageId: String, requestId: String) {
+    private fun handleSmsSend(msg: JSONObject, messageId: String, requestId: String?) {
+        if (!isSmsExtensionEnabled) {
+            log("경고: sms_v1 미승인 상태에서 sms_send 수신 -> INVALID_PAYLOAD 에러 반환")
+            sendError(
+                errorCode = "INVALID_PAYLOAD",
+                errorMessage = "sms_v1 확장이 협상되지 않았습니다.",
+                relatedMessageId = messageId,
+                requestId = requestId
+            )
+            return
+        }
+
+        if (requestId.isNullOrEmpty()) {
+            sendError(
+                errorCode = "INVALID_PAYLOAD",
+                errorMessage = "request_id 필드가 누락되었습니다.",
+                relatedMessageId = messageId,
+                requestId = null
+            )
+            return
+        }
+
+        val payload = msg.optJSONObject("payload")
+        if (payload == null) {
+            sendError(
+                errorCode = "INVALID_PAYLOAD",
+                errorMessage = "payload 필드가 누락되었습니다.",
+                relatedMessageId = messageId,
+                requestId = requestId
+            )
+            return
+        }
+
+        val to = payload.optString("to")
+        val text = payload.optString("text")
+        val expiresAt = payload.optString("expires_at")
+        val timestamp = msg.optString("timestamp")
+
+        val command = SmsCommand(
+            requestId = requestId,
+            commandMessageId = messageId,
+            deviceId = deviceId,
+            to = to,
+            text = text,
+            expiresAt = expiresAt,
+            timestamp = timestamp
+        )
+
+        // Validate command
+        val validation = SmsDispatcher.validateCommand(command)
+        when (validation) {
+            is SmsDispatcher.ValidationResult.Invalid -> {
+                log("경고: sms_send 유효성 오류: ${validation.reason}")
+                sendError(
+                    errorCode = "INVALID_PAYLOAD",
+                    errorMessage = validation.reason,
+                    relatedMessageId = messageId,
+                    requestId = requestId
+                )
+            }
+            is SmsDispatcher.ValidationResult.Expired -> {
+                log("경고: sms_send 만료: ${validation.reason}")
+                val expiredResult = SmsResultRecord(
+                    commandMessageId = messageId,
+                    requestId = requestId,
+                    status = SmsExecutionState.EXPIRED,
+                    processedAt = SmsDispatcher.nowIso(),
+                    errorCode = "SMS_EXPIRED",
+                    errorMessage = validation.reason
+                )
+                smsLedger?.registerCommand(command)
+                smsLedger?.recordResult(requestId, expiredResult)
+                sendSmsResult(expiredResult)
+            }
+            is SmsDispatcher.ValidationResult.Valid -> {
+                val registerResult = smsLedger?.registerCommand(command) ?: SmsLedger.RegisterResult.Accepted
+                when (registerResult) {
+                    is SmsLedger.RegisterResult.Accepted -> {
+                        // 1. Send accepted ACK within 5s (must be sent AFTER persistent recording)
+                        sendAck(queryMessageId = messageId, requestId = requestId, status = "accepted")
+                        val maskedPhone = SmsDispatcher.maskPhoneNumber(to)
+                        log("▼ [수신] sms_send 수락 ACK 전송 (to=$maskedPhone, req_id=${requestId.take(8)}...)")
+
+                        // 2. Dispatch SMS
+                        smsDispatcher?.executeSmsCommand(command) { result ->
+                            sendSmsResult(result)
+                            mainHandler.post {
+                                onSmsProcessed?.invoke(command, result)
+                            }
+                        }
+                    }
+                    is SmsLedger.RegisterResult.Duplicate -> {
+                        // Duplicate request -> duplicate ACK without re-sending SMS
+                        sendAck(queryMessageId = messageId, requestId = requestId, status = "duplicate")
+                        log("▼ [수신] sms_send 중복 요청 (duplicate ACK 전송, req_id=${requestId.take(8)}...)")
+
+                        // If result already recorded, retransmit result
+                        val existingResult = registerResult.entry.result
+                        if (existingResult != null) {
+                            sendSmsResult(existingResult)
+                        }
+                    }
+                    is SmsLedger.RegisterResult.Conflict -> {
+                        log("경고: sms_send request_id 충돌: ${registerResult.reason}")
+                        sendError(
+                            errorCode = "INVALID_PAYLOAD",
+                            errorMessage = registerResult.reason,
+                            relatedMessageId = messageId,
+                            requestId = requestId
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun sendAck(queryMessageId: String, requestId: String, status: String = "accepted") {
         val payload = JSONObject().apply {
             put("ack_message_id", queryMessageId)
-            put("status", "accepted")
+            put("status", status)
         }
         val envelope = createEnvelope("ack", payload, requestId = requestId)
+        sendRaw(envelope)
+    }
+
+    fun sendSmsResult(result: SmsResultRecord) {
+        val envelope = createEnvelope(
+            type = "sms_result",
+            payload = result.toPayloadJson(),
+            requestId = result.requestId,
+            messageId = result.resultMessageId
+        )
+        sendRaw(envelope)
+        smsLedger?.recordSendAttempt(result.resultMessageId)
+    }
+
+    fun sendError(
+        errorCode: String,
+        errorMessage: String,
+        relatedMessageId: String? = null,
+        requestId: String? = null
+    ) {
+        val payload = JSONObject().apply {
+            put("error_code", errorCode)
+            put("error_message", errorMessage.take(200))
+            if (!relatedMessageId.isNullOrEmpty()) {
+                put("related_message_id", relatedMessageId)
+            }
+        }
+        val envelope = createEnvelope("error", payload, requestId = requestId)
+        sendRaw(envelope)
+    }
+
+    private fun handlePhotoCapture(msg: JSONObject, messageId: String, requestId: String?) {
+        if (!isPhotoExtensionEnabled) {
+            log("경고: photo_v1 미승인 상태에서 photo_capture 수신 -> INVALID_PAYLOAD 에러 반환")
+            sendError(
+                errorCode = "INVALID_PAYLOAD",
+                errorMessage = "photo_v1 확장이 협상되지 않았습니다.",
+                relatedMessageId = messageId,
+                requestId = requestId
+            )
+            return
+        }
+
+        if (requestId.isNullOrEmpty()) {
+            sendError(
+                errorCode = "INVALID_PAYLOAD",
+                errorMessage = "request_id 필드가 누락되었습니다.",
+                relatedMessageId = messageId,
+                requestId = null
+            )
+            return
+        }
+
+        val command = PhotoCaptureCommand.fromMessage(msg, messageId, requestId)
+        if (command == null) {
+            sendError(
+                errorCode = "INVALID_PAYLOAD",
+                errorMessage = "photo_capture 필수 필드가 누락되었거나 유효하지 않습니다.",
+                relatedMessageId = messageId,
+                requestId = requestId
+            )
+            return
+        }
+
+        log("▼ [수신] photo_capture (req_id=${requestId.take(8)}..., path=${command.uploadPath})")
+        mainHandler.post {
+            onPhotoCaptureReceived?.invoke(command)
+        }
+    }
+
+    fun sendPhotoResultSuccess(
+        requestId: String,
+        captureTimestamp: String,
+        byteLength: Long,
+        sha256Hex: String
+    ) {
+        val payload = JSONObject().apply {
+            put("status", "success")
+            put("capture_timestamp", captureTimestamp)
+            put("byte_length", byteLength)
+            put("sha256", sha256Hex)
+        }
+        val envelope = createEnvelope("photo_result", payload, requestId = requestId)
+        sendRaw(envelope)
+    }
+
+    fun sendPhotoResultError(
+        requestId: String,
+        errorCode: String,
+        errorMessage: String
+    ) {
+        val payload = JSONObject().apply {
+            put("status", "error")
+            put("error_code", errorCode)
+            put("error_message", errorMessage.take(500))
+        }
+        val envelope = createEnvelope("photo_result", payload, requestId = requestId)
         sendRaw(envelope)
     }
 
@@ -338,8 +632,9 @@ class EdgeWebSocketClient(
     }
 
     fun sendEvent(eventCode: String, severity: String, text: String, captureTimestamp: String) {
+        val validCode = sanitizeEventCode(eventCode)
         val payload = JSONObject().apply {
-            put("event_code", eventCode)
+            put("event_code", validCode)
             put("severity", severity)
             put("text", text)
             put("capture_timestamp", captureTimestamp)
@@ -389,4 +684,22 @@ class EdgeWebSocketClient(
         df.timeZone = TimeZone.getTimeZone("UTC")
         return df.format(Date())
     }
+}
+
+fun sanitizeEventCode(code: String): String {
+    val trimmed = code.trim().lowercase()
+    val regex = Regex("^[a-z][a-z0-9_]{0,63}$")
+    if (regex.matches(trimmed)) {
+        return trimmed
+    }
+    val cleaned = trimmed.replace(Regex("[^a-z0-9_]"), "_")
+    if (cleaned.isNotEmpty() && cleaned[0] in 'a'..'z') {
+        return cleaned.take(64)
+    }
+    val fallback = if (cleaned.isNotEmpty()) {
+        "e_$cleaned"
+    } else {
+        "custom_event"
+    }
+    return if (fallback.matches(regex)) fallback.take(64) else "custom_event"
 }

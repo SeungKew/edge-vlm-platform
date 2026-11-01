@@ -42,12 +42,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -101,6 +105,16 @@ fun MainScreen(
         }
     }
 
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted: Boolean ->
+        if (isGranted) {
+            Toast.makeText(context, "SMS 전송 권한이 승인되었습니다.", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "SMS 전송 권한이 거부되었습니다.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.loadSettings(context)
         viewModel.checkBatteryOptimization(context)
@@ -108,6 +122,9 @@ fun MainScreen(
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
         }
     }
 
@@ -128,18 +145,6 @@ fun MainScreen(
             }
         } else {
             Toast.makeText(context, "카메라 권한이 필요합니다.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val smsPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted: Boolean ->
-        if (isGranted) {
-            viewModel.toggleSms(context, true)
-            Toast.makeText(context, "SMS 전송 권한이 승인되었습니다.", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(context, "SMS 전송 권한이 거부되었습니다.", Toast.LENGTH_SHORT).show()
-            viewModel.toggleSms(context, false)
         }
     }
 
@@ -569,7 +574,7 @@ fun MainScreen(
                             Spacer(modifier = Modifier.height(6.dp))
 
                             Text(
-                                text = "※ VLM 답변에 'yes'가 포함된 경우에만 서버로 event를 전송합니다.",
+                                text = "※ VLM 답변에 '[yes]'가 포함된 경우에만 서버로 event를 전송합니다.",
                                 fontSize = 10.sp,
                                 color = Color(0xFFD84315),
                                 fontWeight = FontWeight.Bold
@@ -784,12 +789,14 @@ fun MainScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Left 140dp Image Preview Box
+                    // Left Image Preview Box (50% width)
                     Box(
                         modifier = Modifier
-                            .size(140.dp)
+                            .weight(1f)
+                            .height(140.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFFE0E0E0))
                             .border(1.dp, Color.Gray, RoundedCornerShape(8.dp))
@@ -837,14 +844,12 @@ fun MainScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    // Right Query Prompt Text Field (Reduced Height to 140dp)
+                    // Right Query Prompt Text Field (50% width)
                     OutlinedTextField(
                         value = viewModel.queryText,
                         onValueChange = { viewModel.updateQueryText(it) },
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .height(140.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             unfocusedBorderColor = Color.Gray,
@@ -863,13 +868,13 @@ fun MainScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Horizontally Aligned Buttons Row (Rear Camera, Send, Reset)
+                // Horizontally Aligned Buttons Row (Rear Camera on Left, Send & Reset on Right)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Rear Camera Button (Matching left 140dp width)
+                    // Left Column (50%): Rear Camera Button (Directly under the Image Preview Box)
                     Button(
                         onClick = {
                             val hasPermission = ContextCompat.checkSelfPermission(
@@ -893,64 +898,70 @@ fun MainScreen(
                             disabledContainerColor = Color.LightGray,
                             disabledContentColor = Color.DarkGray
                         ),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier
-                            .width(140.dp)
+                            .weight(1f)
                             .height(42.dp)
                     ) {
                         Text(
                             text = if (viewModel.isCapturingCamera) "촬영중..." else "📷 후면카메라",
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
                     }
 
-                    // Send Button
-                    Button(
-                        onClick = { viewModel.sendQuery() },
-                        enabled = !viewModel.isLoading,
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF2E7D32),
-                            contentColor = Color.White,
-                            disabledContainerColor = Color.LightGray,
-                            disabledContentColor = Color.DarkGray
-                        ),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
+                    // Right Column (50%): Send and Reset Buttons (Directly under the Query Text Field)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = if (viewModel.isLoading) "전송 중..." else "🚀 전송",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                        // Send Button
+                        Button(
+                            onClick = { viewModel.sendQuery() },
+                            enabled = !viewModel.isLoading,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF2E7D32),
+                                contentColor = Color.White,
+                                disabledContainerColor = Color.LightGray,
+                                disabledContentColor = Color.DarkGray
+                            ),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                        ) {
+                            Text(
+                                text = if (viewModel.isLoading) "질의 중..." else "🚀 VLM질의",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
 
-                    // Reset Button
-                    Button(
-                        onClick = { viewModel.resetQuery() },
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFCFD8DC),
-                            contentColor = Color(0xFF263238)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                    ) {
-                        Text(
-                            text = "🔄 질의 리셋",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        // Reset Button
+                        Button(
+                            onClick = { viewModel.resetQuery() },
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFCFD8DC),
+                                contentColor = Color(0xFF263238)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                        ) {
+                            Text(
+                                text = "🔄 리셋",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
 
@@ -1171,7 +1182,7 @@ fun MainScreen(
                         value = tempPrompt,
                         onValueChange = { tempPrompt = it },
                         modifier = Modifier.fillMaxWidth().height(80.dp),
-                        placeholder = { Text("If you find smoke or fire, say yes or no.", color = Color.Gray) }
+                        placeholder = { Text("If you find smoke or fire, say [yes] or [no].", color = Color.Gray) }
                     )
                 }
             },
@@ -1199,10 +1210,11 @@ fun MainScreen(
     if (showEndpointDialog) {
         var tempEndpoint by remember { mutableStateOf(viewModel.endpointUrl) }
         var tempModelName by remember { mutableStateOf(viewModel.modelName) }
+        var tempPhotoSharing by remember { mutableStateOf(viewModel.isPhotoSharingEnabled) }
 
         AlertDialog(
             onDismissRequest = { showEndpointDialog = false },
-            title = { Text("LLM API 및 모델 설정", fontWeight = FontWeight.Bold) },
+            title = { Text("앱 및 모델 설정", fontWeight = FontWeight.Bold) },
             text = {
                 Column {
                     Text(
@@ -1240,6 +1252,38 @@ fun MainScreen(
                         modifier = Modifier.fillMaxWidth(),
                         placeholder = { Text("Qwen2-VL-2B") }
                     )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    HorizontalDivider(color = Color(0xFFE0E0E0))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // 현장 사진 공유 (EDGE-VLM-PHOTO-001)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { tempPhotoSharing = !tempPhotoSharing },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = tempPhotoSharing,
+                            onCheckedChange = { tempPhotoSharing = it },
+                            colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "현장 사진 공유",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.Black
+                            )
+                            Text(
+                                text = "서버/웹의 실시간 현장 사진 단일 캡처 요청 허용",
+                                fontSize = 11.sp,
+                                color = Color.Gray
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -1247,6 +1291,7 @@ fun MainScreen(
                     onClick = {
                         viewModel.updateEndpointUrl(context, tempEndpoint)
                         viewModel.updateModelName(context, tempModelName)
+                        viewModel.togglePhotoSharing(context, tempPhotoSharing)
                         showEndpointDialog = false
                     }
                 ) {

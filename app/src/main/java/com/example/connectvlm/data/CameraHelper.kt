@@ -23,6 +23,11 @@ import android.util.Size
 import androidx.annotation.RequiresPermission
 
 object CameraHelper {
+    private val cameraLock = Any()
+    @Volatile
+    private var isCameraCapturing = false
+
+    fun isBusy(): Boolean = isCameraCapturing
 
     @RequiresPermission(Manifest.permission.CAMERA)
     fun captureSilentRearPhoto(
@@ -31,6 +36,21 @@ object CameraHelper {
         onError: (Exception) -> Unit
     ) {
         val mainHandler = Handler(Looper.getMainLooper())
+
+        synchronized(cameraLock) {
+            if (isCameraCapturing) {
+                mainHandler.post { onError(Exception("카메라가 이미 사용 중입니다. (DEVICE_BUSY)")) }
+                return
+            }
+            isCameraCapturing = true
+        }
+
+        fun releaseLock() {
+            synchronized(cameraLock) {
+                isCameraCapturing = false
+            }
+        }
+
         val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
 
         val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
@@ -38,6 +58,7 @@ object CameraHelper {
             val facing = characteristics.get(CameraCharacteristics.LENS_FACING)
             facing == CameraCharacteristics.LENS_FACING_BACK
         } ?: run {
+            releaseLock()
             mainHandler.post { onError(Exception("후면 카메라를 찾을 수 없습니다.")) }
             return
         }
@@ -72,6 +93,7 @@ object CameraHelper {
                 }
 
                 thread.quitSafely()
+                releaseLock()
 
                 mainHandler.post {
                     if (bitmap != null) {
@@ -119,6 +141,7 @@ object CameraHelper {
                                         } catch (e: Exception) {
                                             camera.close()
                                             thread.quitSafely()
+                                            releaseLock()
                                             mainHandler.post { onError(e) }
                                         }
                                     }
@@ -126,6 +149,7 @@ object CameraHelper {
                                     override fun onConfigureFailed(session: CameraCaptureSession) {
                                         camera.close()
                                         thread.quitSafely()
+                                        releaseLock()
                                         mainHandler.post { onError(Exception("카메라 세션 설정에 실패했습니다.")) }
                                     }
                                 }
@@ -153,6 +177,7 @@ object CameraHelper {
                                     } catch (e: Exception) {
                                         camera.close()
                                         thread.quitSafely()
+                                        releaseLock()
                                         mainHandler.post { onError(e) }
                                     }
                                 }
@@ -160,6 +185,7 @@ object CameraHelper {
                                 override fun onConfigureFailed(session: CameraCaptureSession) {
                                     camera.close()
                                     thread.quitSafely()
+                                    releaseLock()
                                     mainHandler.post { onError(Exception("카메라 세션 설정에 실패했습니다.")) }
                                 }
                             }, cameraHandler)
@@ -167,6 +193,7 @@ object CameraHelper {
                     } catch (e: Exception) {
                         camera.close()
                         thread.quitSafely()
+                        releaseLock()
                         mainHandler.post { onError(e) }
                     }
                 }
@@ -174,16 +201,19 @@ object CameraHelper {
                 override fun onDisconnected(camera: CameraDevice) {
                     camera.close()
                     thread.quitSafely()
+                    releaseLock()
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     thread.quitSafely()
+                    releaseLock()
                     mainHandler.post { onError(Exception("카메라 오픈 에러: $error")) }
                 }
             }, cameraHandler)
         } catch (e: Exception) {
             thread.quitSafely()
+            releaseLock()
             mainHandler.post { onError(e) }
         }
     }

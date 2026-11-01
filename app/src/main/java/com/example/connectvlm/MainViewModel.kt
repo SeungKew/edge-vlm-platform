@@ -26,6 +26,11 @@ import com.example.connectvlm.data.EdgeWebSocketClient
 import com.example.connectvlm.data.LlmApiClient
 import com.example.connectvlm.data.PendingQueue
 import com.example.connectvlm.data.SmsHelper
+import com.example.connectvlm.data.photo.PhotoCaptureCommand
+import com.example.connectvlm.data.photo.PhotoUploader
+import com.example.connectvlm.data.sanitizeEventCode
+import com.example.connectvlm.data.sms.SmsDispatcher
+import com.example.connectvlm.data.sms.SmsLedger
 import com.example.connectvlm.service.VlmForegroundService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -126,11 +131,15 @@ class MainViewModel : ViewModel() {
     var smsPhoneNumber by mutableStateOf("")
         private set
 
+    // Photo Sharing States (EDGE-VLM-PHOTO-001)
+    var isPhotoSharingEnabled by mutableStateOf(false)
+        private set
+
     // Multi-rule Event States
     var eventRules by mutableStateOf<List<EventRule>>(
         listOf(
-            EventRule("1", "smoke_suspected", "연기 및 화재 징후 감지", "critical", "If you find smoke or fire, say yes or no.", true),
-            EventRule("2", "no_helmet", "안전모 미착용 감지", "warning", "If someone is not wearing a helmet, say yes or no.", true)
+            EventRule("1", "smoke_suspected", "연기 및 화재 징후 감지", "critical", "If you find smoke or fire, say [yes] or [no].", true),
+            EventRule("2", "no_helmet", "안전모 미착용 감지", "warning", "If someone is not wearing a helmet, say [yes] or [no].", true)
         )
     )
         private set
@@ -149,6 +158,8 @@ class MainViewModel : ViewModel() {
         private set
 
     private var webSocketClient: EdgeWebSocketClient? = null
+    private var smsLedger: SmsLedger? = null
+    private var smsDispatcher: SmsDispatcher? = null
     private var isInitialized = false
     private var autoReportJob: Job? = null
     private var autoEventJob: Job? = null
@@ -193,6 +204,8 @@ class MainViewModel : ViewModel() {
         isSmsEnabled = prefs.getBoolean("is_sms_enabled", false)
         smsPhoneNumber = prefs.getString("sms_phone_number", "") ?: ""
 
+        isPhotoSharingEnabled = prefs.getBoolean("is_photo_sharing_enabled", false)
+
         val rulesJson = prefs.getString("event_rules_json", null)
         if (!rulesJson.isNullOrEmpty()) {
             try {
@@ -203,7 +216,7 @@ class MainViewModel : ViewModel() {
                     loadedList.add(
                         EventRule(
                             id = item.optString("id", UUID.randomUUID().toString()),
-                            eventCode = item.optString("eventCode", "custom_event"),
+                            eventCode = sanitizeEventCode(item.optString("eventCode", "custom_event")),
                             description = item.optString("description", ""),
                             severity = item.optString("severity", "warning"),
                             conditionPrompt = item.optString("conditionPrompt", ""),
@@ -255,6 +268,7 @@ class MainViewModel : ViewModel() {
             putInt("auto_event_interval", autoEventIntervalMinutes)
             putBoolean("is_sms_enabled", isSmsEnabled)
             putString("sms_phone_number", smsPhoneNumber)
+            putBoolean("is_photo_sharing_enabled", isPhotoSharingEnabled)
             putString("event_rules_json", jsonArray.toString())
             apply()
         }
@@ -263,10 +277,24 @@ class MainViewModel : ViewModel() {
     fun initWebSocket(context: Context) {
         if (webSocketClient != null) return
 
-        val pendingQueue = PendingQueue(context)
+        val appContext = context.applicationContext
+        val pendingQueue = PendingQueue(appContext)
+        val ledger = SmsLedger(appContext)
+        smsLedger = ledger
+        val dispatcher = SmsDispatcher(appContext, ledger)
+        smsDispatcher = dispatcher
+
+        // Recover interrupted SMS commands from previous crash/restart
+        val recovered = ledger.recoverOnStartup()
+        if (recovered.isNotEmpty()) {
+            addWsLog("복구: 재시작 전 미완료 SMS 명령 ${recovered.size}건 상태 정리 완료")
+        }
+
         webSocketClient = EdgeWebSocketClient(
-            context = context.applicationContext,
+            context = appContext,
             pendingQueue = pendingQueue,
+            smsLedger = ledger,
+            smsDispatcher = dispatcher,
             onStateChanged = { state ->
                 connectionState = state
                 updateServiceState(context)
@@ -276,6 +304,18 @@ class MainViewModel : ViewModel() {
             },
             onQueryReceived = { requestId, _, prompt, expiresAt ->
                 handleServerQuery(context, requestId, prompt, expiresAt)
+            },
+            onSmsProcessed = { cmd, result ->
+                val maskedPhone = SmsDispatcher.maskPhoneNumber(cmd.to)
+                if (result.status == com.example.connectvlm.data.sms.SmsExecutionState.SENT) {
+                    addWsLog("SMS 발송 성공: to=$maskedPhone")
+                } else {
+                    val detail = listOfNotNull(result.errorCode, result.errorMessage).joinToString(": ")
+                    addWsLog("SMS 발송 실패: to=$maskedPhone, 결과=${result.status.name} ($detail)")
+                }
+            },
+            onPhotoCaptureReceived = { command ->
+                handlePhotoCapture(context, command)
             }
         ).apply {
             this.deviceId = this@MainViewModel.deviceId
@@ -371,6 +411,14 @@ class MainViewModel : ViewModel() {
         saveSettings(context)
     }
 
+    fun togglePhotoSharing(context: Context, enabled: Boolean) {
+        isPhotoSharingEnabled = enabled
+        saveSettings(context)
+        if (!enabled) {
+            cancelActivePhotoCapture()
+        }
+    }
+
     fun updateSmsPhoneNumber(context: Context, number: String) {
         smsPhoneNumber = number
         saveSettings(context)
@@ -378,7 +426,7 @@ class MainViewModel : ViewModel() {
 
     fun addEventRule(context: Context, code: String, description: String, severity: String, prompt: String) {
         val newRule = EventRule(
-            eventCode = code.ifBlank { "custom_event" },
+            eventCode = sanitizeEventCode(code),
             description = description,
             severity = severity,
             conditionPrompt = prompt
@@ -535,7 +583,7 @@ class MainViewModel : ViewModel() {
 
                         result.fold(
                             onSuccess = { responseText ->
-                                if (responseText.contains("yes", ignoreCase = true)) {
+                                if (responseText.contains("[yes]", ignoreCase = true)) {
                                     triggeredCount++
                                     val descText = if (rule.description.isNotBlank()) " (${rule.description})" else ""
                                     val eventTextToSend = rule.description.ifBlank { responseText }
@@ -558,10 +606,12 @@ class MainViewModel : ViewModel() {
                                             val smsMessageText = "[$sevKor] $eventDesc"
 
                                             val smsSuccess = SmsHelper.sendSms(context, smsPhoneNumber, smsMessageText)
+                                            val maskedPhone = SmsDispatcher.maskPhoneNumber(smsPhoneNumber)
+                                            val maskedText = SmsDispatcher.maskMessage(smsMessageText)
                                             if (smsSuccess) {
-                                                addWsLog("📱 [SMS 발송 성공] $smsPhoneNumber -> $smsMessageText")
+                                                addWsLog("📱 [SMS 발송 성공] $maskedPhone -> $maskedText")
                                             } else {
-                                                addWsLog("📱 [SMS 발송 실패] $smsPhoneNumber -> $smsMessageText")
+                                                addWsLog("📱 [SMS 발송 실패] $maskedPhone")
                                             }
                                         } else {
                                             addWsLog("📱 [SMS 발송 불가] SEND_SMS 권한 없음")
@@ -914,6 +964,233 @@ class MainViewModel : ViewModel() {
         val scaledBitmap = getVlmInputBitmap(bitmap)
         scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 85, outputStream)
         return Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
+    }
+
+    // --- Photo Sharing Handling (EDGE-VLM-PHOTO-001) ---
+    private var activePhotoJob: Job? = null
+    private var activePhotoRequestId: String? = null
+    private val processedPhotoRequestIds = LinkedHashSet<String>()
+
+    fun cancelActivePhotoCapture() {
+        val currentReqId = activePhotoRequestId
+        activePhotoJob?.cancel()
+        activePhotoJob = null
+        activePhotoRequestId = null
+
+        if (currentReqId != null) {
+            addWsLog("현장 사진 공유 취소됨 (req_id=${currentReqId.take(8)}...)")
+            webSocketClient?.sendPhotoResultError(
+                requestId = currentReqId,
+                errorCode = "PHOTO_SHARING_DISABLED",
+                errorMessage = "현장 사진 공유가 비활성화되어 취소되었습니다."
+            )
+        }
+    }
+
+    private fun handlePhotoCapture(context: Context, command: PhotoCaptureCommand) {
+        val requestId = command.requestId
+        val messageId = command.commandMessageId
+
+        // 1. Check duplicate request
+        if (processedPhotoRequestIds.contains(requestId)) {
+            addWsLog("경고: 이미 처리된 photo_capture 요청 무시 (req_id=${requestId.take(8)}...)")
+            webSocketClient?.sendAck(queryMessageId = messageId, requestId = requestId, status = "duplicate")
+            return
+        }
+
+        // 2. Check local sharing permission
+        if (!isPhotoSharingEnabled) {
+            addWsLog("경고: 현장 사진 공유 비활성화 상태 -> 거절 (PHOTO_SHARING_DISABLED)")
+            processedPhotoRequestIds.add(requestId)
+            webSocketClient?.sendPhotoResultError(
+                requestId = requestId,
+                errorCode = "PHOTO_SHARING_DISABLED",
+                errorMessage = "현장 사진 공유가 허용되지 않았습니다."
+            )
+            return
+        }
+
+        // 3. Check expiration
+        if (PhotoUploader.isExpired(command.expiresAt, command.receivedAtMs, command.timeoutSec)) {
+            addWsLog("경고: photo_capture 만료됨 -> PHOTO_EXPIRED 거절")
+            processedPhotoRequestIds.add(requestId)
+            webSocketClient?.sendPhotoResultError(
+                requestId = requestId,
+                errorCode = "PHOTO_EXPIRED",
+                errorMessage = "사진 요청이 만료되었습니다."
+            )
+            return
+        }
+
+        // 4. Check device busy (camera or VLM busy)
+        if (CameraHelper.isBusy() || isLoading || isVlmProcessing || activePhotoJob?.isActive == true) {
+            addWsLog("경고: 카메라/장치 사용 중 -> DEVICE_BUSY 거절")
+            webSocketClient?.sendPhotoResultError(
+                requestId = requestId,
+                errorCode = "DEVICE_BUSY",
+                errorMessage = "카메라 또는 장치가 다른 작업으로 사용 중입니다."
+            )
+            return
+        }
+
+        // 5. Send accepted ACK (< 5s)
+        webSocketClient?.sendAck(queryMessageId = messageId, requestId = requestId, status = "accepted")
+        processedPhotoRequestIds.add(requestId)
+        if (processedPhotoRequestIds.size > 100) {
+            val oldest = processedPhotoRequestIds.iterator().next()
+            processedPhotoRequestIds.remove(oldest)
+        }
+
+        // 6. Check camera permission
+        val permissionCheck = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+        if (permissionCheck != PackageManager.PERMISSION_GRANTED) {
+            addWsLog("경고: 카메라 권한 없음 -> CAMERA_UNAVAILABLE")
+            webSocketClient?.sendPhotoResultError(
+                requestId = requestId,
+                errorCode = "CAMERA_UNAVAILABLE",
+                errorMessage = "카메라 권한이 없습니다."
+            )
+            return
+        }
+
+        activePhotoRequestId = requestId
+        activePhotoJob = viewModelScope.launch {
+            addWsLog("▼ [현장사진] 촬영 시작 (req_id=${requestId.take(8)}...)")
+
+            CameraHelper.captureSilentRearPhoto(
+                context = context,
+                onPhotoCaptured = { bitmap ->
+                    viewModelScope.launch {
+                        processAndUploadPhoto(command, bitmap)
+                    }
+                },
+                onError = { ex ->
+                    addWsLog("오류: 카메라 촬영 실패 - ${ex.message}")
+                    webSocketClient?.sendPhotoResultError(
+                        requestId = requestId,
+                        errorCode = "CAMERA_UNAVAILABLE",
+                        errorMessage = "카메라 프레임을 취득할 수 없습니다: ${ex.localizedMessage}"
+                    )
+                    activePhotoJob = null
+                    activePhotoRequestId = null
+                }
+            )
+        }
+    }
+
+    private suspend fun processAndUploadPhoto(command: PhotoCaptureCommand, bitmap: Bitmap) {
+        val requestId = command.requestId
+        val captureTimestamp = PhotoUploader.nowIso()
+
+        try {
+            // Re-check sharing enabled before upload
+            if (!isPhotoSharingEnabled) {
+                bitmap.recycle()
+                cancelActivePhotoCapture()
+                return
+            }
+
+            // Check expiration before processing
+            if (PhotoUploader.isExpired(command.expiresAt, command.receivedAtMs, command.timeoutSec)) {
+                bitmap.recycle()
+                addWsLog("경고: 촬영 후 업로드 전 만료됨 (req_id=${requestId.take(8)}...)")
+                webSocketClient?.sendPhotoResultError(
+                    requestId = requestId,
+                    errorCode = "PHOTO_EXPIRED",
+                    errorMessage = "사진 요청이 만료되었습니다."
+                )
+                activePhotoJob = null
+                activePhotoRequestId = null
+                return
+            }
+
+            // Process image: resize to maxLongEdge (1280), compress to JPEG <= 2MiB
+            val jpegBytes = PhotoUploader.processBitmapToJpeg(
+                bitmap = bitmap,
+                maxLongEdge = command.maxLongEdge,
+                maxBytes = command.maxBytes
+            )
+            bitmap.recycle()
+
+            if (jpegBytes == null) {
+                addWsLog("오류: 사진 압축 실패 (크기 제한 2MiB 초과)")
+                webSocketClient?.sendPhotoResultError(
+                    requestId = requestId,
+                    errorCode = "PHOTO_TOO_LARGE",
+                    errorMessage = "사진 크기를 제한 내로 압축할 수 없습니다."
+                )
+                activePhotoJob = null
+                activePhotoRequestId = null
+                return
+            }
+
+            val sha256Hex = PhotoUploader.computeSha256(jpegBytes)
+            val uploadUrl = PhotoUploader.buildUploadUrl(serverWssUrl, command.uploadPath)
+            addWsLog("▲ [현장사진] 업로드 시작 (${jpegBytes.size} bytes, sha=${sha256Hex.take(8)}...)")
+
+            val uploadResult = PhotoUploader.uploadJpegWithRetry(
+                uploadUrl = uploadUrl,
+                deviceToken = deviceToken,
+                jpegBytes = jpegBytes,
+                captureTimestamp = captureTimestamp,
+                sha256Hex = sha256Hex,
+                isCancelled = { !isPhotoSharingEnabled || activePhotoRequestId != requestId }
+            )
+
+            when (uploadResult) {
+                is PhotoUploader.UploadHttpResult.Success -> {
+                    addWsLog("▲ [현장사진] 업로드 성공 (HTTP ${uploadResult.statusCode}) -> photo_result(success) 전송")
+                    webSocketClient?.sendPhotoResultSuccess(
+                        requestId = requestId,
+                        captureTimestamp = captureTimestamp,
+                        byteLength = jpegBytes.size.toLong(),
+                        sha256Hex = sha256Hex
+                    )
+                }
+                is PhotoUploader.UploadHttpResult.Conflict -> {
+                    addWsLog("경고: [현장사진] 업로드 충돌 (HTTP 409): ${uploadResult.message}")
+                    webSocketClient?.sendPhotoResultError(
+                        requestId = requestId,
+                        errorCode = "PHOTO_UPLOAD_CONFLICT",
+                        errorMessage = "동일 요청에 다른 사진이 이미 업로드되었거나 상태 충돌이 발생했습니다."
+                    )
+                }
+                is PhotoUploader.UploadHttpResult.Expired -> {
+                    addWsLog("경고: [현장사진] 업로드 만료 (HTTP 410): ${uploadResult.message}")
+                    webSocketClient?.sendPhotoResultError(
+                        requestId = requestId,
+                        errorCode = "PHOTO_EXPIRED",
+                        errorMessage = "사진 요청이 만료되었습니다."
+                    )
+                }
+                is PhotoUploader.UploadHttpResult.Error -> {
+                    addWsLog("오류: [현장사진] 업로드 실패 (HTTP ${uploadResult.statusCode}): ${uploadResult.message}")
+                    webSocketClient?.sendPhotoResultError(
+                        requestId = requestId,
+                        errorCode = "PHOTO_UPLOAD_FAILED",
+                        errorMessage = "사진 업로드에 실패했습니다 (HTTP ${uploadResult.statusCode})."
+                    )
+                }
+                is PhotoUploader.UploadHttpResult.NetworkFailure -> {
+                    addWsLog("오류: [현장사진] 업로드 네트워크 장애: ${uploadResult.exception.message}")
+                    webSocketClient?.sendPhotoResultError(
+                        requestId = requestId,
+                        errorCode = "PHOTO_UPLOAD_FAILED",
+                        errorMessage = "사진 업로드 중 네트워크 오류가 발생했습니다."
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            addWsLog("오류: 사진 처리 예외 - ${e.message}")
+            webSocketClient?.sendPhotoResultError(
+                requestId = requestId,
+                errorCode = "PHOTO_UPLOAD_FAILED",
+                errorMessage = "사진 처리 중 예외가 발생했습니다: ${e.localizedMessage}"
+            )
+        } finally {
+            activePhotoJob = null
+            activePhotoRequestId = null
+        }
     }
 
     override fun onCleared() {

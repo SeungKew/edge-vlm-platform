@@ -31,7 +31,7 @@ Android app (Kotlin + Jetpack Compose) that connects to a VLM (Vision Language M
 ### Data Flow
 1. **Manual Query:** User enters prompt + optional image → `sendQuery()` → `LlmApiClient` → VLM → `sendReport()` to server
 2. **Auto Report:** Timer → camera capture → VLM with `reportPromptText` → `sendReport()`
-3. **Auto Event:** Timer → camera capture → VLM per enabled rule (prompt = `conditionPrompt`) → if response contains "yes" → `sendEvent()` + optional SMS
+3. **Auto Event:** Timer → camera capture → VLM per enabled rule (prompt = `conditionPrompt`) → if response contains "[yes]" → `sendEvent()` + optional SMS
 4. **Server Query:** `query` received → ACK immediately → camera capture → VLM → `query_result` success/error
 
 ---
