@@ -67,16 +67,32 @@ def _system_prompt(timezone: str) -> str:
     )
 
 
-def _current_request_label(prompt: str) -> str | None:
-    match = re.fullmatch(
-        r"(.+?)\s*(?:의\s*)?(?:현재|지금|실시간)\s*"
-        r"(?:현장\s*(?:상황|상태)|상황|사진|화면|모습)(?:을|를)?\s*"
-        r"(?:확인|분석|알려|보여)(?:해\s*줘|해\s*주세요|줘|주세요|해\s*줄래)?[.!?]?",
-        prompt.strip(),
-    )
-    if match is None:
-        return None
-    return re.sub(r"\s+", "", match.group(1))
+_CURRENT_HISTORY = re.compile(r"어제|지난|과거|기록|이력|동안|최근|이전|보고서|통계|추이")
+_CURRENT_NEGATIVE = re.compile(r"하지\s*(?:마|말|않)|필요\s*없|말고|아니|금지")
+_CURRENT_COMPOUND = re.compile(
+    r"차이|비교|각각|모두|전체|여러|둘\s*다|모든|"
+    r"(?:현장|장치|기기|스마트폰)\s*(?:과|와)\s*(?:[1-9][0-9]{0,3}번\s*)?(?:현장|장치|기기|스마트폰)")
+_CURRENT_VIEW = re.compile(r"현재|지금|실시간")
+_CURRENT_OBJECT = re.compile(
+    r"(?:현장\s*)?(?:상황|상태|사진|화면|모습|사람)|확인|분석|알려|보여|봐|어때|어떤|있어|있나|있습니까|괜찮|어떻게")
+_CURRENT_STATE = re.compile(
+    r"(?:상황|상태|사람)\s*(?:은|는|이|가|을|를)?\s*(?:어때|어떤|있어|있나|있습니까|확인|알려|보여|봐)")
+_CURRENT_COMMAND = re.compile(
+    r"(?:봐|보여|확인)\s*(?:해\s*)?(?:줘|주세요|줄래|주실래|주실\s*수\s*있어)?\s*[.!?]?$")
+_CURRENT_CAPABILITY = re.compile(r"(?:할|될)\s*수\s*있(?:어|나|나요|습니까)\s*\??")
+
+
+def _current_view_intent(prompt: str) -> bool:
+    """True only for positive, present-view requests, not history or comparisons."""
+    text = prompt.strip()
+    if (not text or _CURRENT_HISTORY.search(text) or _CURRENT_NEGATIVE.search(text)
+            or _CURRENT_COMPOUND.search(text)):
+        return False
+    if _CURRENT_CAPABILITY.search(text) and not re.search(r"줘|주세요|줄래|부탁", text):
+        return False
+    if _CURRENT_VIEW.search(text) and _CURRENT_OBJECT.search(text):
+        return True
+    return bool(_CURRENT_STATE.search(text) or _CURRENT_COMMAND.search(text))
 
 
 def required_visual_target(prompt: str, devices: list[dict]) -> str | None:
@@ -85,20 +101,26 @@ def required_visual_target(prompt: str, devices: list[dict]) -> str | None:
     Never generate a device ID. History/compound/negative requests retain the
     existing autonomous loop; duplicate registered matches remain ambiguous.
     """
-    target = _current_request_label(prompt)
-    if target is None:
+    if not _current_view_intent(prompt):
         return None
     valid = [d for d in devices if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", d["device_id"])]
-    ids = [d["device_id"] for d in valid if d["device_id"] == target]
-    if len(ids) == 1:
-        return ids[0]
-    names = [d["device_id"] for d in valid if d.get("name") and re.sub(r"\s+", "", d["name"]) == target]
+    compact = re.sub(r"\s+", "", prompt)
+    ids = {d["device_id"] for d in valid
+           if re.search(r"(?<![A-Za-z0-9_-])" + re.escape(d["device_id"]) + r"(?![A-Za-z0-9_-])", prompt)}
+    names = {d["device_id"] for d in valid
+             if d.get("name") and re.sub(r"\s+", "", d["name"]) in compact}
+    numbers: set[str] = set()
+    for number in re.findall(r"(?<!\d)([1-9][0-9]{0,3})번\s*(?:현장|장치|기기|스마트폰)", prompt):
+        numbers.update(d["device_id"] for d in valid if re.fullmatch("phone0*" + number, d["device_id"]))
+    if ids:
+        if (names | numbers) - ids:
+            return None
+        return next(iter(ids)) if len(ids) == 1 else None
     if names:
-        return names[0] if len(names) == 1 else None
-    number = re.fullmatch(r"([1-9][0-9]{0,3})번(?:현장|장치|기기|스마트폰)", target)
-    if number:
-        ids = [d["device_id"] for d in valid if re.fullmatch("phone0*" + number.group(1), d["device_id"])]
-        return ids[0] if len(ids) == 1 else None
+        # A registered name is more specific than the phoneNNN numbering convention.
+        return next(iter(names)) if len(names) == 1 else None
+    if numbers:
+        return next(iter(numbers)) if len(numbers) == 1 else None
     return None
 
 
@@ -152,9 +174,17 @@ def _track_captures(name: str, result: dict, frames: dict[tuple[str, datetime], 
 
 
 def _answer(text: str, sources: list[dict]) -> str:
-    if any(source["tool"] in SMS_TOOL_SCHEMAS for source in sources):
+    sms_sources = [source for source in sources if source["tool"] in SMS_TOOL_SCHEMAS]
+    other_sources = [source for source in sources if source["tool"] not in SMS_TOOL_SCHEMAS]
+    if sms_sources and not other_sources:
         # Side-effect receipts are derived from the ledger, never the model's success claim.
-        return sms_answer(sources)
+        return sms_answer(sms_sources)
+    if sms_sources:
+        return _answer_core(text, other_sources) + "\n\n" + sms_answer(sms_sources)
+    return _answer_core(text, sources)
+
+
+def _answer_core(text: str, sources: list[dict]) -> str:
     monitor_sources = [source for source in sources if source["tool"] in MONITOR_TOOL_SCHEMAS]
     if monitor_sources:
         receipts = [f"Job {source['job_id']} · {source['device_id']} · {source['status']} · 만료 {source['expires_at']}"
@@ -204,6 +234,29 @@ def _answer(text: str, sources: list[dict]) -> str:
     return (text + "\n\n조회 출처:\n" + "\n".join(evidence)
             + "\n불확실성: 관찰 공백이 있을 수 있습니다. 보이지 않음은 존재하지 않음을 뜻하지 않습니다. "
               "프레임의 독립성과 모델 확신의 확률은 검증되지 않았으며 현장 안전을 보장하지 않습니다.")
+
+
+_CONCEPTUAL = re.compile(r"뭐야|무엇|뜻|의미|방법|어떻게|설명|차이|왜|언제|기능|원리")
+_FACTUAL = re.compile(r"목록|현황|상태|건수|조회|기록|보고|이벤트|장치|현장|사람|현재|지금")
+
+
+def _conceptual_answer_allowed(prompt: str) -> bool:
+    """Explanatory questions may answer without evidence; factual lookups may not."""
+    return bool(_CONCEPTUAL.search(prompt)) and not bool(_FACTUAL.search(prompt))
+
+
+def _final_answer(text: str, sources: list[dict], monitor: MonitorTools, prompt: str) -> str:
+    if any(source["tool"] in SMS_TOOL_SCHEMAS for source in sources):
+        return _answer(text, sources)
+    if monitor.active and monitor.needs_deterministic_answer:
+        return monitor.answer(text)
+    if monitor.active and sources:
+        return _answer(text, sources)
+    if not sources and _conceptual_answer_allowed(prompt):
+        return text
+    if monitor.active:
+        return monitor.answer(text)
+    return _answer(text, sources)
 
 
 def _partial_answer(results: list[tuple[str, dict]], sources: list[dict], message: str) -> str:
@@ -283,6 +336,7 @@ class AgentService:
                         sms_requested = immediate_sms_intent(request.prompt)
                         sms_error: str | None = None
                         sms_target: str | None = None
+                        sms_attempted = False
                         if sms_requested:
                             sms_target = await sms.resolve_device()
                             messages[0]["content"] += (
@@ -313,7 +367,7 @@ class AgentService:
                                 if definition["function"]["name"] == change_tool:
                                     definition["function"]["parameters"]["properties"]["job_id"]["enum"] = [change_target]
                         target = (required_visual_target(request.prompt, tools.get_devices(authorization=authorization)["devices"])
-                                  if _current_request_label(request.prompt) is not None else None)
+                                  if _current_view_intent(request.prompt) else None)
                         required_attempted = False
                         if target is not None:
                             # Only the validated ID enters trusted instructions; names remain data.
@@ -342,7 +396,7 @@ class AgentService:
                                                  {"type": "function", "function": {"name": change_tool}}
                                                  if change_tool is not None and not change_attempted else
                                                  {"type": "function", "function": {"name": "send_sms"}}
-                                                 if sms_target is not None and not any(s["tool"] == "send_sms" for s in sources) else
+                                                 if sms_target is not None and not sms_attempted else
                                                  ("none" if target is not None else "auto")),
                                     stream=False, temperature=0,
                                     max_tokens=config.LOCAL_LLM_MAX_TOKENS, extra_body=config.LOCAL_LLM_EXTRA_BODY,
@@ -364,9 +418,8 @@ class AgentService:
                                 if choice.finish_reason != "stop" or not message.content:
                                     raise ToolError("LLM_INCOMPLETE", "답변이 끝까지 생성되지 않았습니다.")
                                 _check_auth(authorization)
-                                yield analysis.sse("delta", text=(_answer(message.content, sources)
-                                    if any(s["tool"] in SMS_TOOL_SCHEMAS for s in sources) else
-                                    monitor.answer(message.content) if monitor.active else _answer(message.content, sources)))
+                                yield analysis.sse("delta", text=_final_answer(
+                                    message.content, sources, monitor, request.prompt))
                                 partial = any((s["tool"] == "request_visual_analysis" and s["status"] != "completed")
                                               or s.get("truncated", False) for s in sources) or monitor.incomplete_bulk
                                 yield analysis.sse("done", sources=sources, request_id=trace_id, partial=partial)
@@ -391,6 +444,10 @@ class AgentService:
                             for call in calls:
                                 count += 1
                                 name = call.function.name
+                                if name == "send_sms":
+                                    # Force at most one attempt; after a deterministic failure the
+                                    # model must be able to explain or ask for the missing number.
+                                    sms_attempted = True
                                 safe_name = name if name in TOOL_SCHEMAS else "unapproved"
                                 tick = time.monotonic()
                                 code = "ok"
@@ -430,6 +487,10 @@ class AgentService:
                                             result = monitor.execute(name, args)
                                     elif name in SMS_TOOL_SCHEMAS:
                                         if name == "send_sms":
+                                            if args.get("device_id") is None:
+                                                if sms_target is None:
+                                                    raise ToolError("SMS_CLARIFY", "발송할 스마트폰을 명시해 주세요.")
+                                                args["device_id"] = sms_target
                                             yield analysis.sse("status", text="스마트폰에 SMS 발송을 요청하고 있습니다…")
                                             result = await sms.send_sms(**args)
                                         else:

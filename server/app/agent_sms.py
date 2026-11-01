@@ -13,7 +13,9 @@ from .sms import SmsService, normalize_number
 
 
 class SendSmsArgs(ToolModel):
-    device_id: str = Field(strict=True, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    # Optional so the model can follow the description: the server resolves the
+    # connected SMS phone when the user did not name one.
+    device_id: str | None = Field(default=None, strict=True, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     to: str = Field(strict=True, min_length=3, max_length=32)
     text: str = Field(strict=True, min_length=1, max_length=500)
 
@@ -44,7 +46,10 @@ SMS_TOOL_SCHEMAS = {
 
 def immediate_sms_intent(prompt: str) -> bool:
     instruction = re.sub(r'["“][^"”]*["”]|[\'‘][^\'’]*[\'’]', "", prompt)
-    return (bool(re.search(r"SMS|문자", instruction, re.I))
+    has_number = bool(re.search(
+        r"(?<![A-Za-z0-9_+])(?:010-?[0-9]{4}-?[0-9]{4}|\+[1-9][0-9]{1,14})(?![A-Za-z0-9_-])",
+        instruction))
+    return ((bool(re.search(r"SMS|문자", instruction, re.I)) or has_number)
             and bool(re.search(r"(?:보내|전송|발송|전달)\s*(?:해\s*)?(?:줘|주세요|라|해|부탁)|보내[.!]?\s*$", instruction))
             and not bool(re.search(r"하지\s*(?:마|말|않)|보내지|말고|방법|예시|설명|가정|인용|가능한지|가능해|가능하|수\s*있|"
                                    r"발생\s*시|면|때|예약|나중|내일|마다|경우|취소|중지|금지|안\s*(?:보내|전송|발송)", instruction)))

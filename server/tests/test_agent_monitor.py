@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 
 from server.app import agent, analysis, config
-from server.app.agent_monitor import AgentRequest, MonitorTools, MonitorContext, MONITOR_TOOL_SCHEMAS
+from server.app.agent_monitor import AgentRequest, MonitorTools, MonitorContext, MONITOR_TOOL_SCHEMAS, intent
 from server.app.agent_tools import ToolError
 from server.app.db import Database
 from server.app.monitor_jobs import MonitorService
@@ -381,3 +381,81 @@ async def test_general_event_alert_question_preserves_existing_answer(store: Dat
     result = await collect(agent.AgentService(asyncio.Lock()).events(store, AgentRequest(prompt="어제 발생한 알림을 알려줘."), authorization))
     assert result[-1]["type"] == "done"
     assert "기존 이벤트 알림이 관찰" in "".join(e.get("text", "") for e in result if e["type"] == "delta")
+
+
+@pytest.mark.parametrize("prompt,expected", [
+    ("감시 시작해줘", "create"),
+    ("감시 좀 걸어줘", "create"),
+    ("감시 설정해줘", "create"),
+    ("3시간 동안 1번 현장 사람 감시해줘", "create"),
+    ("1번 현장 감시 해제해줘", "cancel"),
+    ("1번 현장 감시 그만해줘", "pause"),
+    ("1번 현장 감시 다시 시작해줘", "resume"),
+    ("감시가 뭐야?", "read"),
+    ("감시 시작한 지 얼마나 됐어?", "read"),
+    ("감시 설정을 보여줘", "read"),
+    ("감시 시작 방법 알려줘", None),
+])
+def test_natural_monitor_intent_phrasings(prompt: str, expected: str | None) -> None:
+    assert intent(prompt) == expected
+
+
+def test_start_phrasing_can_create_real_job(store: Database, authorization: str) -> None:
+    result = tools(store, authorization, "3시간 동안 1번 현장 사람 감시해줘").execute(
+        "create_monitor_job", args(condition_text="사람이 감시됨"))
+    assert result["job_id"] and result["status"] == "active"
+    assert MonitorService(store).list(authorization)[0]["job_id"] == result["job_id"]
+
+
+def test_stop_and_release_phrasings_change_real_job(store: Database, authorization: str) -> None:
+    created = tools(store, authorization).execute("create_monitor_job", args())
+    paused = tools(store, authorization, "1번 현장 감시 그만해줘").execute("pause_monitor_job", {})
+    assert paused["job_id"] == created["job_id"] and paused["status"] == "paused"
+    resumed = tools(store, authorization, "1번 현장 감시 다시 시작해줘").execute("resume_monitor_job", {})
+    assert resumed["status"] == "active"
+    cancelled = tools(store, authorization, "1번 현장 감시 해제해줘").execute("cancel_monitor_job", {})
+    assert cancelled["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_monitor_concept_question_keeps_model_answer(store: Database, authorization: str, llm: dict) -> None:
+    llm["replies"] = ["감시는 조건이 충족될 때 알림을 저장하는 기능입니다."]
+    events = await collect(agent.AgentService(asyncio.Lock()).events(
+        store, AgentRequest(prompt="감시가 뭐야?"), authorization))
+    text = "".join(e.get("text", "") for e in events if e["type"] == "delta")
+    assert "조건이 충족" in text
+    assert "실제 감시 조회가 수행되지 않았습니다" not in text
+
+
+@pytest.mark.asyncio
+async def test_general_monitor_howto_keeps_model_answer(store: Database, authorization: str, llm: dict) -> None:
+    llm["replies"] = ["감시를 시작하려면 장치와 기간을 정해 요청해야 합니다."]
+    events = await collect(agent.AgentService(asyncio.Lock()).events(
+        store, AgentRequest(prompt="감시 시작 방법 알려줘"), authorization))
+    text = "".join(e.get("text", "") for e in events if e["type"] == "delta")
+    assert "장치와 기간" in text
+    assert "조회 도구에서 확인한 근거가 없습니다" not in text
+
+
+@pytest.mark.asyncio
+async def test_mixed_monitor_and_current_question_keeps_answer_and_evidence(
+        store: Database, authorization: str, llm: dict) -> None:
+    llm["replies"] = [[call("get_devices")], "phone001은 온라인입니다."]
+    events = await collect(agent.AgentService(asyncio.Lock()).events(
+        store, AgentRequest(prompt="감시 알림과 현재 상황 알려줘"), authorization))
+    text = "".join(e.get("text", "") for e in events if e["type"] == "delta")
+    assert "phone001은 온라인입니다" in text
+    assert "장치 목록" in text
+    assert "실제 감시 조회가 수행되지 않았습니다" not in text
+
+
+@pytest.mark.asyncio
+async def test_start_without_details_gets_clarification_not_rejection(
+        store: Database, authorization: str, llm: dict) -> None:
+    llm["replies"] = [[call("create_monitor_job", json.dumps(args()))], "등록했습니다."]
+    events = await collect(agent.AgentService(asyncio.Lock()).events(
+        store, AgentRequest(prompt="감시 시작해줘"), authorization))
+    text = "".join(e.get("text", "") for e in events if e["type"] == "delta")
+    assert "감시 등록 지시가 없습니다" not in text
+    assert "감시가 등록되지 않았습니다" in text and "장치" in text
+    assert not MonitorService(store).list(authorization)

@@ -199,3 +199,52 @@ def test_authenticated_http_agent_to_ws_roundtrip(setup: dict, llm: dict) -> Non
         events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
         assert events[-1]["type"] == "done" and events[-1]["sources"][0]["request_id"] == command["request_id"]
         assert "수신자 전달 완료" not in "".join(e.get("text", "") for e in events)
+
+
+def test_send_sms_device_argument_is_optional() -> None:
+    from server.app.agent_sms import SendSmsArgs
+    schema = SendSmsArgs.model_json_schema()
+    assert "device_id" not in schema.get("required", [])
+
+
+@pytest.mark.parametrize("prompt", [
+    "010-1234-5678로 '도착' 전송해줘",
+    "010-1234-5678로 '도착' 보내줘",
+])
+def test_explicit_number_and_send_verb_is_immediate_sms(prompt: str) -> None:
+    assert immediate_sms_intent(prompt)
+
+
+@pytest.mark.asyncio
+async def test_native_send_without_device_id_uses_resolved_phone(authorization: str, llm: dict) -> None:
+    store, sms, ws = await environment()
+    args = {key: value for key, value in ARGS.items() if key != "device_id"}
+    llm["replies"] = [[call("send_sms", json.dumps(args), "no-device")], "발송 요청했습니다."]
+    events = await collect(agent.AgentService(asyncio.Lock(), sms_service=sms).events(
+        store, AgentRequest(prompt=PROMPT), authorization))
+    assert events[-1]["type"] == "done"
+    assert len(ws.messages) == 1 and ws.messages[0]["device_id"] == "phone001"
+    definition = next(t for t in llm["bodies"][0]["tools"] if t["function"]["name"] == "send_sms")
+    assert "device_id" not in definition["function"]["parameters"].get("required", [])
+
+
+@pytest.mark.asyncio
+async def test_failed_sms_is_not_forced_to_agent_limit(authorization: str, llm: dict) -> None:
+    store, sms, ws = await environment()
+    wrong = {**ARGS, "to": "010-1111-2222"}
+    llm["replies"] = [[call("send_sms", json.dumps(wrong), "wrong")], "수신번호를 확인해 주세요."]
+    events = await collect(agent.AgentService(asyncio.Lock(), sms_service=sms).events(
+        store, AgentRequest(prompt=PROMPT), authorization))
+    assert len(llm["bodies"]) == 2
+    assert events[-1]["type"] == "error" and events[-1]["code"] == "SMS_NOT_EXECUTED"
+    assert "수신번호" in events[-1]["message"]
+    assert not ws.messages
+
+
+def test_mixed_sms_and_device_answer_keeps_both_results() -> None:
+    sms = {"tool": "send_sms", "device_id": "phone001", "request_id": str(uuid.uuid4()),
+           "status": "pending", "error_code": None}
+    devices = {"tool": "get_devices", "devices": [{"device_id": "phone001", "connection_state": "online"}]}
+    text = agent._answer("현재 온라인입니다.", [sms, devices])
+    assert "현재 온라인입니다" in text and "장치 목록" in text
+    assert "SMS 처리 결과" in text and "요청 전송" in text

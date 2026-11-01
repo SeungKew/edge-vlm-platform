@@ -74,13 +74,19 @@ class MonitorContext:
 def intent(prompt: str) -> str | None:
     if re.search(r"하지\s*(?:마|말|않)|(?:지우|지워주)지\s*(?:마|말|않)|말고|(?:취소|등록|삭제|지우기)\s*안|방법|예시|설명|가정|요약|인용", prompt):
         return None
+    if (re.search(r"(?:할|될)\s*수\s*있(?:어|나|나요|습니까)\s*\??", prompt)
+            and not re.search(r"줘|주세요|줄래|부탁", prompt)):
+        return None
     marker = re.search(r"감시|\bjob\b|방금\s*(?:만든|등록)", prompt, re.I)
     if marker:
-        for action, pattern in (("delete", r"삭제|지워|지우"), ("cancel", r"취소"), ("pause", r"일시\s*정지|중지|멈춰"),
-                                ("resume", r"다시\s*시작|재개|재시작")):
+        for action, pattern in (("delete", r"삭제|지워|지우"), ("cancel", r"취소|해제"),
+                                ("pause", r"일시\s*정지|중지|멈춰|그만|잠시\s*멈|정지"),
+                                ("resume", r"다시\s*시작|재개|재시작|다시\s*켜")):
             if re.search(pattern, prompt):
                 return action
-        if re.search(r"등록|생성|만들|예약", prompt) and not re.search(r"등록한|등록된|만든", prompt):
+        if (re.search(r"등록|생성|만들|예약|시작\s*(?:해|하|할)|걸어\s*(?:줘|주세요|줄래|볼까)|"
+                      r"설정\s*(?:해|하|할)|세팅\s*(?:해|하|할)|감시\s*(?:좀\s*)?해\s*(?:줘|주세요|달라|줄래)", prompt)
+                and not re.search(r"등록한|등록된|만든|시작한|시작된|설정한|설정된|걸어둔", prompt)):
             return "create"
     if not marker and re.search(r"현재|지금|지난|어제|기록", prompt):
         return None
@@ -152,6 +158,11 @@ class MonitorTools:
     @property
     def active(self) -> bool:
         return self.kind is not None
+
+    @property
+    def needs_deterministic_answer(self) -> bool:
+        """Writes and actual monitor reads use server receipts, not model claims."""
+        return bool(self.results) or self.kind in ("create", "pause", "resume", "cancel", "delete")
 
     def context_note(self) -> str:
         return (" 이번 대화의 서버 확인 감시 참조(권한은 Tool에서 재검증): "

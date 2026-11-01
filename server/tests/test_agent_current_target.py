@@ -21,9 +21,22 @@ def inventory() -> list[dict]:
     ("1번 현장의 현재 상황을 확인해 줘.", "phone001"),
     ("2번 장치의 현재 사진을 분석해 주세요.", "phone002"),
     ("phone001의 현재 현장 상황을 확인해 줘.", "phone001"),
+    ("1번 현장 현재 확인해줘", "phone001"),
+    ("1번 현장 지금 확인해줘", "phone001"),
+    ("1번 현장 상황 어때", "phone001"),
+    ("1번 현장 지금 어때", "phone001"),
+    ("1번 현장 봐줘", "phone001"),
+    ("1번 현장 사람 있어?", "phone001"),
+    ("지금 1번 현장 어떤지 알려줘", "phone001"),
+    ("지금부터 1번 현장 상황 알려줘", "phone001"),
+    ("1번 현장 현재 상황을 확인할 수 있어?", None),
+    ("1번 현장 현재 보고서 보여줘", None),
+    ("현장 확인해줘", None),
+    ("1번 현장과 2번 현장의 현재 상황 알려줘", None),
     ("지난 2시간 통로에 장애물이 있었어? 지금도 있어?", None),
     ("1번 현장의 현재 상황을 확인하지 마.", None),
     ("1번 현장의 어제 상황을 확인해 줘.", None),
+    ("1번 현장의 현재 상황을 확인해 줘. 어제는 어땠어?", None),
     ("1번 현장과 2번 현장의 현재 차이점을 알려줘.", None),
     ("3번 현장의 현재 상황을 확인해 줘.", None),
     ("현재 온라인 스마트폰이 몇 대야?", None),
@@ -86,3 +99,17 @@ async def test_model_cannot_substitute_a_different_device(authorization: str, ll
     events = await collect(agent.AgentService(asyncio.Lock(), service).events(db, analysis.AnalysisRequest(prompt="1번 현장의 현재 상황을 확인해 줘."), authorization))
     assert events[-1]["type"] == "error" and not ws.messages
     assert not db.conn.execute("SELECT 1 FROM queries").fetchone()
+
+
+@pytest.mark.asyncio
+async def test_force_native_visual_on_short_common_phrasing(authorization: str, llm: dict) -> None:
+    db, service, _ = await environment()
+    ws = RespondingSocket(db, service, "phone001", "실제 새 프레임 관찰", "2026-10-30T12:00:00+09:00")
+    await service.manager.register("phone001", ws)
+    await service.manager.mark_hello("phone001", ws)
+    llm["replies"] = [[call("request_visual_analysis", json.dumps({"device_id": "phone001", "prompt": "현재 현장 확인"}))], "새 프레임을 확인했습니다."]
+    events = await collect(agent.AgentService(asyncio.Lock(), service).events(db, analysis.AnalysisRequest(prompt="1번 현장 현재 확인해줘"), authorization))
+    assert events[-1]["type"] == "done" and len(ws.messages) == 1
+    assert llm["bodies"][0]["tool_choice"] == {"type": "function", "function": {"name": "request_visual_analysis"}}
+    assert llm["bodies"][1]["tool_choice"] == "none"
+    assert ws.messages[0]["device_id"] == "phone001"
