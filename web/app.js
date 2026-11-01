@@ -109,20 +109,45 @@ function beep(n = 3) {
     });
   } catch (e) { /* audio unavailable */ }
 }
-function raiseAlarm(rep) {
-  $("alarm-text").textContent =
-    `[CRITICAL] ${rep.device_id} · ${rep.payload.event_code}: ${rep.payload.text || ""}`;
-  $("alarm-banner").hidden = false;
-  beep(3);
-}
 function alarmKey(rep) { return `${rep.device_id}/${rep.message_id}`; }
 function loadAlerts() { try { return JSON.parse(localStorage.getItem("edge_alerts")) || []; } catch (e) { return []; } }
 function saveAlerts() {
   try { localStorage.setItem("edge_alerts", JSON.stringify(activeAlerts.slice(0, 50))); } catch (e) { /* storage full */ }
 }
+function loadKeySet(key) {
+  try { return new Set(JSON.parse(localStorage.getItem(key)) || []); } catch (e) { return new Set(); }
+}
+function saveKeySet(key, values) {
+  const kept = [...values].slice(-500);
+  try { localStorage.setItem(key, JSON.stringify(kept)); } catch (e) { /* storage full */ }
+  return new Set(kept);
+}
+function rememberDismissed(values, storageKey, keys) {
+  for (const key of keys) { values.delete(key); values.add(key); }
+  return saveKeySet(storageKey, values);
+}
 let activeAlerts = loadAlerts();
+let dismissedAlerts = loadKeySet("edge_alert_dismissed");
+let dismissedBanners = loadKeySet("edge_alarm_banner_dismissed");
+let currentAlarmKey = null;
+function raiseAlarm(rep, isNew = true) {
+  const key = alarmKey(rep);
+  if (dismissedBanners.has(key)) return;
+  currentAlarmKey = key;
+  $("alarm-text").textContent =
+    `[CRITICAL] ${rep.device_id} · ${rep.payload.event_code}: ${rep.payload.text || ""}`;
+  $("alarm-banner").hidden = false;
+  if (isNew) beep(3);
+}
+function dismissAlarmBanner() {
+  if (currentAlarmKey) {
+    dismissedBanners = rememberDismissed(dismissedBanners, "edge_alarm_banner_dismissed", [currentAlarmKey]);
+  }
+  $("alarm-banner").hidden = true;
+}
 function addAlert(rep, isNew) {
   const key = alarmKey(rep);
+  if (dismissedAlerts.has(key)) return;
   if (activeAlerts.some((a) => a._key === key)) return;
   activeAlerts.unshift({ _key: key, device_id: rep.device_id, message_id: rep.message_id,
     event_code: rep.payload.event_code || "-", severity: rep.payload.severity || "warning",
@@ -133,10 +158,25 @@ function addAlert(rep, isNew) {
   if (isNew) beep(rep.payload.severity === "critical" ? 3 : 1);
 }
 function dismissAlert(key) {
+  dismissedAlerts = rememberDismissed(dismissedAlerts, "edge_alert_dismissed", [key]);
   activeAlerts = activeAlerts.filter((a) => a._key !== key);
   saveAlerts(); renderAlertPanel();
+  if (currentAlarmKey === key) {
+    dismissedBanners = rememberDismissed(dismissedBanners, "edge_alarm_banner_dismissed", [key]);
+    $("alarm-banner").hidden = true;
+  }
 }
-function clearAlerts() { activeAlerts = []; saveAlerts(); renderAlertPanel(); }
+function clearAlerts() {
+  const keys = activeAlerts.map((a) => a._key);
+  if (keys.length) dismissedAlerts = rememberDismissed(dismissedAlerts, "edge_alert_dismissed", keys);
+  activeAlerts = [];
+  saveAlerts(); renderAlertPanel();
+  const bannerKeys = [...new Set(currentAlarmKey ? [...keys, currentAlarmKey] : keys)];
+  if (bannerKeys.length) {
+    dismissedBanners = rememberDismissed(dismissedBanners, "edge_alarm_banner_dismissed", bannerKeys);
+  }
+  $("alarm-banner").hidden = true;
+}
 function renderAlertPanel() {
   const ls = $("alert-list");
   $("alert-panel").dataset.severity = activeAlerts.some(a => a.severity === "critical") ? "critical"
@@ -171,7 +211,7 @@ $("alarm-btn").addEventListener("click", () => {
   $("alert-panel").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
 });
 $("alert-clear").addEventListener("click", clearAlerts);
-$("alarm-dismiss").addEventListener("click", () => { $("alarm-banner").hidden = true; });
+$("alarm-dismiss").addEventListener("click", dismissAlarmBanner);
 $("sound-toggle").addEventListener("click", () => {
   soundOn = !soundOn;
   localStorage.setItem("edge_sound", soundOn ? "on" : "off");
@@ -315,15 +355,18 @@ async function pollTimeline() {
     const tb = $("report-rows");
     const firstLoad = maxSeenId == null; // hydration: restored alerts must not beep
     const fresh = firstLoad ? rows : rows.filter((x) => x.id > maxSeenId);
+    let newestCritical = null;
     // API rows are newest first; prepend oldest first to preserve that order.
     for (const rep of [...fresh].reverse()) {
       tb.insertBefore(makeRow(rep), tb.firstChild);
       rememberLatest(rep);
       if (rep.type === "event" && (rep.payload.severity === "warning" || rep.payload.severity === "critical")) {
         addAlert(rep, !firstLoad); // enter panel (persist until dismissed); beep only live arrival
+        if (rep.payload.severity === "critical") newestCritical = rep;
       }
-      if (rep.type === "event" && rep.payload.severity === "critical") raiseAlarm(rep);
     }
+    // Show only the newest critical from this batch; dismissed banners stay dismissed.
+    if (newestCritical) raiseAlarm(newestCritical, !firstLoad);
     if (rows.length) {
       maxSeenId = Math.max(maxSeenId == null ? 0 : maxSeenId, ...rows.map((x) => x.id));
       oldestLoadedId = Math.min(oldestLoadedId ?? Infinity, ...rows.map((x) => x.id));
@@ -1023,6 +1066,7 @@ function showLogin() {
 function showDash() {
   $("login-section").hidden = true; $("dash").hidden = false; $("logout-btn").hidden = false;
   paintSound();
+  $("alarm-banner").hidden = true; currentAlarmKey = null;
   resetTimeline();
   latestByDev.clear();
   updateClock(); // topbar clock repaint on entry/restoration

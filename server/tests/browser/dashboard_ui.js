@@ -99,6 +99,33 @@
     check("dismiss retains remaining severity", activeAlerts.length === 1 && $("alert-panel").dataset.severity === "warning");
     $("alert-clear").click(); $("alarm-dismiss").click();
     check("clear restores neutral state", !$("alert-empty").hidden && $("alert-panel").dataset.severity === "neutral");
+    // Dismissed alerts and the banner must stay dismissed after a refresh-like hydration.
+    clearAlerts();
+    addAlert(event(201, "warning"), false);
+    $("alert-list").querySelector(".xbtn").click();
+    addAlert(event(202, "critical"), false); raiseAlarm(event(202, "critical"));
+    $("alarm-dismiss").click();
+    $("alert-list").querySelector(".xbtn").click();
+    check("dismissed alarm stays hidden before refresh", activeAlerts.length === 0 && $("alarm-banner").hidden);
+    resetTimeline(); activeAlerts = loadAlerts();
+    __mock.reports = [event(201, "warning"), event(202, "critical")];
+    await pollTimeline();
+    check("dismissed alarms stay dismissed after refresh", activeAlerts.length === 0 && $("alarm-banner").hidden);
+    clearAlerts();
+    addAlert(event(204, "warning"), false);
+    addAlert(event(205, "critical"), false); raiseAlarm(event(205, "critical"));
+    $("alert-clear").click();
+    check("clear all hides banner", activeAlerts.length === 0 && $("alarm-banner").hidden);
+    resetTimeline(); activeAlerts = loadAlerts();
+    __mock.reports = [event(204, "warning"), event(205, "critical")];
+    await pollTimeline();
+    check("cleared alarms stay cleared after refresh", activeAlerts.length === 0 && $("alarm-banner").hidden);
+    __mock.reports = [event(206, "warning")];
+    await pollTimeline();
+    check("new alarm still appears after refresh", activeAlerts.some(a => a._key === "phone001/event-206"));
+    clearAlerts();
+    __mock.reports = [];
+    resetTimeline();
     __mock.reports = Array.from({ length: 25 }, (_, n) => n === 0 ? event(100, "info") : {
       id: 100 - n, type: "report", device_id: "field_" + "x".repeat(58), message_id: "report-" + n,
       received_at: new Date(Date.now() - n * 1000).toISOString(), payload: { text: "긴현장관찰".repeat(80) }

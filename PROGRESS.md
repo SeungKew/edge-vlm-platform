@@ -1,5 +1,11 @@
 # 진행 기록
 
+## 2026-11-01 — 알람 해제·상단 배너 확인 상태 새로고침 유지
+
+- 사용자 신고: 알람 현황에서 ✕/모두 해제로 지우거나 상단 [확인]으로 배너를 닫아도 새로고침하면 같은 알람/배너가 다시 나타난다. 원인은 첫 로드 때 최근 50개 보고를 다시 훑어 warning/critical 이벤트를 무조건 `addAlert`/`raiseAlarm`하고, 해제 상태를 저장하지 않은 것이다.
+- 수정: `edge_alert_dismissed`(패널 해제 키)와 `edge_alarm_banner_dismissed`(배너 확인 키)를 localStorage에 최대 500개까지 저장한다. `addAlert`/`raiseAlarm`은 해제된 키를 건너뛰고, ✕/모두 해제/[확인]이 각각 키를 기록한다. 모두 해제는 상단 배너도 함께 닫는다. 첫 로드의 배너는 무음으로 복원하고, 새로고침 시 최신 critical 하나만 판단한다. 새 message_id의 알람은 계속 표시된다.
+- 검증: `node --check web/app.js`·`node --check server/tests/browser/dashboard_ui.js`, 집중 pytest 16 passed, 전체 654 passed(34.26s). Chromium dashboard 라이트/다크 각 5개 크기 45/45/41/42/42 → 각 215건, failures=[]. 신규 체크는 ✕/배너 확인/모두 해제 후 새로고침 유사 재수화에서 재표시되지 않고 새 알람은 표시되는지다. **NOT RUN:** 실제 운영 브라우저/서버.
+
 ## 2026-11-01 — 타임라인 헤더 “기록 삭제” 버튼
 
 - 사용자 요청: 보고·이벤트 타임라인 옆에 “기록 삭제” 버튼. 기존 하단 “모든 기록 삭제”와 같은 typed-confirmation 삭제 흐름을 재사용하도록 `#timeline-delete-btn`을 `.timeline-head`에 추가하고, `openDeleteDialog()`로 두 진입점을 공유했다. 기존 `#delete-btn`/dialog/`DELETE /api/v1/messages` 동작과 문구는 유지했다.

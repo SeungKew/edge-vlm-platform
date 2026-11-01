@@ -99,6 +99,9 @@ def test_ui_dashboard_js_contract():
     # v0.2.1: absolute time + persistent alert panel
     assert "function fmtDT" in js  # MM-DD HH:mm:ss absolute clock
     assert 'localStorage.getItem("edge_alerts")' in js  # alert persistence store
+    assert 'loadKeySet("edge_alert_dismissed")' in js  # dismissed rows stay dismissed
+    assert 'loadKeySet("edge_alarm_banner_dismissed")' in js  # banner acknowledgement survives refresh
+    assert "dismissedAlerts.has(key)" in js and "dismissedBanners.has(key)" in js
     assert 'rep.payload.severity === "warning"' in js  # warnings enter the panel
     assert "isNew" in js and "firstLoad" in js  # restored alerts must not beep
     assert "function dismissAlert" in js and '"alert-clear"' in js  # per-row + clear all
