@@ -1,5 +1,11 @@
 # 진행 기록
 
+## 2026-11-01 — 타임라인 헤더 “기록 삭제” 버튼
+
+- 사용자 요청: 보고·이벤트 타임라인 옆에 “기록 삭제” 버튼. 기존 하단 “모든 기록 삭제”와 같은 typed-confirmation 삭제 흐름을 재사용하도록 `#timeline-delete-btn`을 `.timeline-head`에 추가하고, `openDeleteDialog()`로 두 진입점을 공유했다. 기존 `#delete-btn`/dialog/`DELETE /api/v1/messages` 동작과 문구는 유지했다.
+- UI: 데스크톱/태블릿/모바일 그리드와 다크 테마에서 제목과 버튼이 한 줄에 들어가도록 `.timeline-head` flex/축소 방지/아웃라인 위험 색상을 추가했다. `styles.css`/`app.js` 캐시 버전을 `20261101-timeline-delete`로 갱신했다.
+- 검증: `node --check web/app.js`·`node --check server/tests/browser/dashboard_ui.js`, 집중 pytest 16 passed, 전체 654 passed(34.54s). Chromium dashboard 라이트/다크 각 5개 크기 40/40/36/37/37 → 각 190건, failures=[]. 신규 체크는 버튼 클릭→공유 dialog 열림/입력 비움/확인 비활성이다. **NOT RUN:** 실제 운영 브라우저/운영 DB 삭제.
+
 ## 2026-11-01 — 감시목록 장치 지정 삭제 누락 수정 (E-24 보완)
 
 - 사용자 신고: “감시목록에 있는 phone001 감시는 삭제해줘”라고 하면 삭제되지 않는다. 재현 결과 `intent`는 `delete`로 맞게 분류하고 `delete_monitor_jobs`도 강제 호출됐지만, `_delete()`가 삭제 범위를 `모든/만료` 단어에서만 정하고 장치만 지정된 요청은 `MONITOR_CLARIFY`로 거절했다. E-24의 “장치 명시 시 해당 장치” 범위가 장치 지정 목록 삭제에는 연결되지 않은 누락이다.

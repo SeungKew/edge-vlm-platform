@@ -79,7 +79,7 @@ def test_ui_dashboard_elements(setup):
     for el in ("device-grid", "online-count", "alarm-btn", "alarm-banner", "alarm-text",
                "alarm-dismiss", "sound-toggle", "fullscreen-btn", "poll-info", "live-clock",
                "device-status", "query-form", "prompt", "ask-btn", "query-status",
-               "query-answer", "report-rows", "report-empty", "more-btn", "delete-btn",
+               "query-answer", "report-rows", "report-empty", "more-btn", "timeline-delete-btn", "delete-btn",
                "delete-dialog", "detail-dialog", "detail-body", "delete-confirm-input",
                "delete-confirm-btn", "login-form"):
         assert f'id="{el}"' in html, el

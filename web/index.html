@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 현장눈 지능형 상황분석</title>
 <script src="/static/theme.js?v=20261030-theme1"></script>
-<link rel="stylesheet" href="/static/styles.css?v=20261031-job-actions">
+<link rel="stylesheet" href="/static/styles.css?v=20261101-timeline-delete">
 </head>
 <body>
 <aside id="alarm-banner" hidden>
@@ -146,7 +146,10 @@
   </details>
   <section class="card timeline-card">
     <div class="section-kicker">OBSERVATION LOG</div>
-    <h2>보고·이벤트 타임라인</h2>
+    <div class="timeline-head">
+      <h2>보고·이벤트 타임라인</h2>
+      <button id="timeline-delete-btn" class="danger" type="button" title="모든 보고·이벤트·질의 이력을 삭제합니다">기록 삭제</button>
+    </div>
     <p class="panel-description">서버에 수신된 텍스트 관찰 기록</p>
     <div class="timeline-scroll" tabindex="0" aria-label="보고·이벤트 기록">
     <table>
@@ -200,6 +203,6 @@
     <button id="delete-confirm-btn" class="danger" type="button" disabled>모두 삭제</button>
   </div>
 </dialog>
-<script src="/static/app.js?v=20261031-job-delete"></script>
+<script src="/static/app.js?v=20261101-timeline-delete"></script>
 </body>
 </html>

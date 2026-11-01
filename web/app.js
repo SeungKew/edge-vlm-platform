@@ -1076,11 +1076,13 @@ $("query-form").addEventListener("submit", async (e) => {
 });
 
 /* E-02 wipe: typed confirmation ('삭제'), then DELETE + counts feedback */
-$("delete-btn").addEventListener("click", () => {
+function openDeleteDialog() {
   $("delete-confirm-input").value = "";
   $("delete-confirm-btn").disabled = true;
   $("delete-dialog").showModal();
-});
+}
+$("delete-btn").addEventListener("click", openDeleteDialog);
+$("timeline-delete-btn").addEventListener("click", openDeleteDialog);
 $("delete-confirm-input").addEventListener("input", (e) => {
   $("delete-confirm-btn").disabled = e.target.value !== "삭제";
 });

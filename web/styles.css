@@ -280,6 +280,10 @@ main { max-width: 1920px; padding: 20px 24px; }
 #monitor-panel > .note { font-size: .65rem; margin: 0 0 10px; }
 #monitor-job-empty, #monitor-alert-empty { font-size: .74rem; }
 .timeline-card { grid-column: 3; grid-row: 2; display: flex; flex-direction: column; }
+.timeline-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.timeline-head h2 { margin: 0; min-width: 0; }
+.timeline-head .danger { flex-shrink: 0; background: #fff; border: 1px solid #d7b7be; color: #91313f; font-size: .68rem; padding: 4px 8px; }
+.timeline-head .danger:hover { background: #fff5f6; border-color: #c99aa3; }
 .timeline-scroll { overflow: auto; min-height: 0; max-height: 500px; flex: 1; }
 .timeline-card thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 .timeline-card tbody { display: block; padding-left: 10px; }
@@ -378,6 +382,8 @@ dialog { border: 1px solid var(--line); border-radius: 16px; max-height: 85vh; o
 :root[data-theme="dark"] select,
 :root[data-theme="dark"] textarea { background: #1b2940; border-color: var(--line); color: var(--ink); }
 :root[data-theme="dark"] button:hover { background: #263a57; border-color: #6983a9; }
+:root[data-theme="dark"] .timeline-head .danger { background: #2a1f28; border-color: #6d4550; color: #ffadb6; }
+:root[data-theme="dark"] .timeline-head .danger:hover { background: #382630; border-color: #8a5a67; }
 :root[data-theme="dark"] input::placeholder,
 :root[data-theme="dark"] textarea::placeholder { color: #a3b2c8; opacity: 1; }
 :root[data-theme="dark"] :focus-visible { outline-color: #8bbdff; }

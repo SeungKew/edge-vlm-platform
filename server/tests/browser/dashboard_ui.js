@@ -110,6 +110,12 @@
       return $("detail-dialog").open && $("detail-body").textContent.includes("통로");
     })());
     $("detail-dialog").close();
+    check("timeline delete opens shared dialog", (() => {
+      $("timeline-delete-btn").click();
+      const ready = $("delete-dialog").open && $("delete-confirm-btn").disabled && $("delete-confirm-input").value === "";
+      $("delete-dialog").close();
+      return ready;
+    })());
     check("info event does not activate alarm", activeAlerts.length === 0 && $("alarm-banner").hidden);
     $("agent-prompt").value = "현장의 현재 상황을 확인해 줘"; $("agent-form").requestSubmit();
     await wait(() => __mock.agents.length === 1);

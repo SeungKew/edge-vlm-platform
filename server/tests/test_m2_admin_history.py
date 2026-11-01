@@ -112,6 +112,7 @@ def test_wipe_ui_source_pins():
     assert 'before_id=' in js and 'function loadOlder' in js
     assert 'e.target.value !== "삭제"' in js  # typed confirmation
     assert 'DELETE", { method: "DELETE"' in js or 'method: "DELETE"' in js
-    for el in ("more-btn", "delete-btn", "delete-dialog", "detail-dialog",
+    assert 'function openDeleteDialog' in js  # both delete entry points share one dialog
+    for el in ("more-btn", "timeline-delete-btn", "delete-btn", "delete-dialog", "detail-dialog",
                "delete-confirm-input", "delete-confirm-btn"):
         assert f'id="{el}"' in html, el
