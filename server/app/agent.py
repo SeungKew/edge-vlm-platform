@@ -516,6 +516,16 @@ class AgentService:
                                          trace_id, iteration + 1, safe_name, code, int((time.monotonic() - tick) * 1000))
                                 messages.append({"role": "tool", "tool_call_id": call.id, "content": _json(result)})
                                 yield analysis.sse("meta", sources=sources)
+                                if (name == "delete_monitor_jobs" and monitor.kind == "delete"
+                                        and target is None):
+                                    # Deletion is a deterministic preview/confirmation turn. Do not
+                                    # let the model call the same tool again until the user confirms.
+                                    _check_auth(authorization)
+                                    yield analysis.sse("delta", text=monitor.answer(""))
+                                    partial = any((s["tool"] == "request_visual_analysis" and s["status"] != "completed")
+                                                  or s.get("truncated", False) for s in sources) or monitor.incomplete_bulk
+                                    yield analysis.sse("done", sources=sources, request_id=trace_id, partial=partial)
+                                    return
                         raise ToolError("AGENT_LIMIT", "Agent 반복 실행 한도에 도달했습니다.")
         except asyncio.CancelledError:
             log.info("agent_cancelled request=%s", trace_id)

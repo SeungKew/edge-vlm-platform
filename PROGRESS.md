@@ -4,7 +4,8 @@
 
 - 사용자 신고: “감시목록에 있는 phone001 감시는 삭제해줘”라고 하면 삭제되지 않는다. 재현 결과 `intent`는 `delete`로 맞게 분류하고 `delete_monitor_jobs`도 강제 호출됐지만, `_delete()`가 삭제 범위를 `모든/만료` 단어에서만 정하고 장치만 지정된 요청은 `MONITOR_CLARIFY`로 거절했다. E-24의 “장치 명시 시 해당 장치” 범위가 장치 지정 목록 삭제에는 연결되지 않은 누락이다.
 - 수정: 확인된 장치가 하나이고 범위 단어가 없으면 해당 장치의 `scope='all'` 목록 삭제로 제안한다. 다른 장치나 전체 범위로 확대하지 않고, 기존처럼 같은 인증·대화에서 120초 내 “네, 삭제해줘” 확인 후 고정 UUID 스냅샷만 삭제한다. 미리보기 문구에 `phone001의 모든 감시 N건`처럼 장치 ID를 표시한다.
-- 검증: 신규 2건 — 장치 지정 미리보기→확인→실제 삭제, native Agent 두 턴(미리보기 문구/무변경→확인 후 삭제). 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **653 passed, 1 warning**(33.66s, 기존 Starlette/httpx deprecation). 기존 전체/만료 삭제·취소·부정·소유권/스냅샷 회귀 유지. **NOT RUN:** 실제 Qwen의 삭제 도구 선택·운영 DB 삭제·웹 목록 갱신. 적용에는 서버 재시작이 필요하다.
+- 추가 신고 확인: 사용자 화면 출력에서 `list_monitor_jobs` 뒤 `delete_monitor_jobs`가 반복되어 삭제 미리보기만 두 번 만들고 `AGENT_TIMEOUT`으로 끝난 것을 확인했다. 모의 LLM으로 같은 반복 호출을 재현했다. `delete_monitor_jobs` 결과(미리보기·빈 목록·삭제·오류)는 서버가 즉시 결정적 답변으로 종료하고 같은 요청에서 추가 LLM/도구 호출을 하지 않도록 고쳤다. 확인 답변은 별도 턴에서만 적용한다.
+- 검증: 신규 3건 — 장치 지정 미리보기→확인→실제 삭제, native Agent 두 턴(미리보기 문구/무변경→확인 후 삭제), list→delete→delete 반복 응답에서도 두 번째 LLM 호출 뒤 미리보기로 종료(추가 호출 없음). 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **654 passed, 1 warning**(34.08s, 기존 Starlette/httpx deprecation). 기존 전체/만료 삭제·취소·부정·소유권/스냅샷 회귀 유지. **NOT RUN:** 실제 Qwen의 삭제 도구 선택·운영 DB 삭제·웹 목록 갱신. 적용에는 서버 재시작이 필요하다.
 
 ## 2026-11-01 — Agent “말귀” 의도·SMS 실패 복구·현재 확인 보완 (E-25)
 

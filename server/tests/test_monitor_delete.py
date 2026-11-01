@@ -330,3 +330,18 @@ async def test_native_device_scoped_delete_previews_then_confirms(
     assert done[-1]['type'] == 'done' and done[-1]['sources'][0]['operation'] == 'deleted'
     assert MonitorService(store).list(authorization) == []
     assert created['job_id']
+
+
+@pytest.mark.asyncio
+async def test_delete_preview_finishes_without_repeating_tool_until_timeout(
+        store: Database, authorization: str, llm: dict) -> None:
+    tools(store, authorization).execute('create_monitor_job', args())
+    llm['replies'] = [[call('list_monitor_jobs', '{}', 'list')],
+                      [call('delete_monitor_jobs', '{}', 'preview')],
+                      [call('delete_monitor_jobs', '{}', 'again')], '완료']
+    events = await collect(agent.AgentService(asyncio.Lock()).events(
+        store, AgentRequest(prompt='감시목록에 있는 phone001 감시는 삭제해'), authorization))
+    text = ''.join(event.get('text', '') for event in events if event['type'] == 'delta')
+    assert 'phone001의 모든 감시 1건' in text and '삭제할까요' in text
+    assert len(llm['bodies']) == 2
+    assert [source['tool'] for source in events[-1]['sources']] == ['list_monitor_jobs', 'delete_monitor_jobs']
