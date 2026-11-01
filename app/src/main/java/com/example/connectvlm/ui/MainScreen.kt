@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -94,6 +95,7 @@ fun MainScreen(
     var isReportCardExpanded by remember { mutableStateOf(false) }
     var isEventCardExpanded by remember { mutableStateOf(false) }
     var showAddEventRuleDialog by remember { mutableStateOf(false) }
+    var editingEventRuleId by remember { mutableStateOf<String?>(null) }
     var showFullImageDialog by remember { mutableStateOf(false) }
     var showFullAnswerDialog by remember { mutableStateOf(false) }
 
@@ -527,7 +529,10 @@ fun MainScreen(
                                     modifier = Modifier.padding(end = 6.dp)
                                 )
                                 Button(
-                                    onClick = { showAddEventRuleDialog = true },
+                                    onClick = {
+                                        editingEventRuleId = null
+                                        showAddEventRuleDialog = true
+                                    },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100)),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     modifier = Modifier.height(32.dp)
@@ -630,6 +635,23 @@ fun MainScreen(
                                         )
 
                                         Spacer(modifier = Modifier.width(8.dp))
+
+                                        IconButton(
+                                            onClick = {
+                                                editingEventRuleId = rule.id
+                                                showAddEventRuleDialog = true
+                                            },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = "수정",
+                                                tint = Color.Gray,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.width(4.dp))
 
                                         IconButton(
                                             onClick = { viewModel.deleteEventRule(context, rule.id) },
@@ -1131,16 +1153,27 @@ fun MainScreen(
         }
     }
 
-    // Add Event Rule Dialog
+    // Add / Edit Event Rule Dialog
     if (showAddEventRuleDialog) {
-        var tempCode by remember { mutableStateOf("") }
-        var tempDescription by remember { mutableStateOf("") }
-        var tempSeverity by remember { mutableStateOf("warning") }
-        var tempPrompt by remember { mutableStateOf("") }
+        val editingRule = editingEventRuleId?.let { id ->
+            viewModel.eventRules.firstOrNull { it.id == id }
+        }
+        var tempCode by remember(editingEventRuleId) { mutableStateOf(editingRule?.eventCode ?: "") }
+        var tempDescription by remember(editingEventRuleId) { mutableStateOf(editingRule?.description ?: "") }
+        var tempSeverity by remember(editingEventRuleId) { mutableStateOf(editingRule?.severity ?: "warning") }
+        var tempPrompt by remember(editingEventRuleId) { mutableStateOf(editingRule?.conditionPrompt ?: "") }
 
         AlertDialog(
-            onDismissRequest = { showAddEventRuleDialog = false },
-            title = { Text("신규 이벤트 감지 규칙 추가", fontWeight = FontWeight.Bold) },
+            onDismissRequest = {
+                showAddEventRuleDialog = false
+                editingEventRuleId = null
+            },
+            title = {
+                Text(
+                    text = if (editingRule != null) "이벤트 감지 규칙 수정" else "신규 이벤트 감지 규칙 추가",
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Column {
                     Text("Event Code (예: smoke_suspected)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1190,16 +1223,33 @@ fun MainScreen(
                 TextButton(
                     onClick = {
                         if (tempCode.isNotBlank() && tempPrompt.isNotBlank()) {
-                            viewModel.addEventRule(context, tempCode, tempDescription, tempSeverity, tempPrompt)
+                            if (editingRule != null) {
+                                viewModel.updateEventRule(
+                                    context = context,
+                                    ruleId = editingRule.id,
+                                    code = tempCode,
+                                    description = tempDescription,
+                                    severity = tempSeverity,
+                                    prompt = tempPrompt
+                                )
+                            } else {
+                                viewModel.addEventRule(context, tempCode, tempDescription, tempSeverity, tempPrompt)
+                            }
                             showAddEventRuleDialog = false
+                            editingEventRuleId = null
                         }
                     }
                 ) {
-                    Text("추가")
+                    Text(if (editingRule != null) "수정" else "추가")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddEventRuleDialog = false }) {
+                TextButton(
+                    onClick = {
+                        showAddEventRuleDialog = false
+                        editingEventRuleId = null
+                    }
+                ) {
                     Text("취소")
                 }
             }

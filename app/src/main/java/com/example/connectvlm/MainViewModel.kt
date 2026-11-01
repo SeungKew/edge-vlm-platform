@@ -435,6 +435,29 @@ class MainViewModel : ViewModel() {
         saveSettings(context)
     }
 
+    fun updateEventRule(
+        context: Context,
+        ruleId: String,
+        code: String,
+        description: String,
+        severity: String,
+        prompt: String
+    ) {
+        eventRules = eventRules.map { rule ->
+            if (rule.id == ruleId) {
+                rule.copy(
+                    eventCode = sanitizeEventCode(code),
+                    description = description,
+                    severity = severity,
+                    conditionPrompt = prompt
+                )
+            } else {
+                rule
+            }
+        }
+        saveSettings(context)
+    }
+
     fun toggleEventRule(context: Context, ruleId: String) {
         eventRules = eventRules.map { rule ->
             if (rule.id == ruleId) rule.copy(isEnabled = !rule.isEnabled) else rule
