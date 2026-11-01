@@ -296,3 +296,37 @@ async def test_deleted_periodic_job_has_no_new_dispatch(store: Database, authori
     assert store.conn.execute('SELECT count(*) FROM queries').fetchone()[0] == 0
     updated = store.conn.execute('SELECT next_run_at,evaluation_generation FROM monitor_jobs WHERE job_id=?', (row['job_id'],)).fetchone()
     assert updated['next_run_at'] is None and updated['evaluation_generation'] > old_generation
+
+
+def test_device_scoped_list_delete_previews_and_confirms(store: Database, authorization: str) -> None:
+    created = tools(store, authorization).execute('create_monitor_job', args())
+    context = MonitorContext()
+    preview = tools(store, authorization, '감시목록에 있는 phone001 감시는 삭제해줘', context).execute('delete_monitor_jobs', {})
+    assert preview['operation'] == 'preview' and preview['count'] == 1
+    assert preview['device_id'] == 'phone001'
+    assert len(MonitorService(store).list(authorization)) == 1
+    result = tools(store, authorization, '네, 삭제해줘', context).execute('delete_monitor_jobs', {})
+    assert result['operation'] == 'deleted' and result['count'] == 1
+    assert MonitorService(store).list(authorization) == []
+    assert created['job_id']
+
+
+@pytest.mark.asyncio
+async def test_native_device_scoped_delete_previews_then_confirms(
+        store: Database, authorization: str, llm: dict) -> None:
+    created = tools(store, authorization).execute('create_monitor_job', args())
+    service, cid = agent.AgentService(asyncio.Lock()), uuid4()
+    llm['replies'] = [[call('delete_monitor_jobs', '{}', 'preview')], '목록을 삭제했습니다.']
+    preview = await collect(service.events(store, AgentRequest(
+        prompt='감시목록에 있는 phone001 감시는 삭제해줘', conversation_id=cid), authorization))
+    text = ''.join(event.get('text', '') for event in preview if event['type'] == 'delta')
+    assert 'phone001의 모든 감시 1건' in text and '삭제할까요' in text
+    assert '삭제했습니다' not in text
+    assert llm['bodies'][0]['tool_choice']['function']['name'] == 'delete_monitor_jobs'
+    assert len(MonitorService(store).list(authorization)) == 1
+    llm['replies'] = [[call('delete_monitor_jobs', '{}', 'remove')], '완료']
+    done = await collect(service.events(store, AgentRequest(
+        prompt='네, 삭제해줘', conversation_id=cid), authorization))
+    assert done[-1]['type'] == 'done' and done[-1]['sources'][0]['operation'] == 'deleted'
+    assert MonitorService(store).list(authorization) == []
+    assert created['job_id']

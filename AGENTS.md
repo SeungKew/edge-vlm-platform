@@ -1,6 +1,6 @@
 # AGENTS.md — edge-vlm
 
-FastAPI + SQLite server, Python virtual device, and vanilla-JS admin web for a phone-based VLM monitoring system. M1/M2 are implemented. **M3 (Android app) and M4 (camera/local VLM) are external components and out of scope for this repo (E-04)** — never implement or rebuild them here. Next work is server/web upkeep plus external integration validation (M5), which remains unverified: never claim device/Android/VLM acceptance without evidence. Baseline: 651 pytest tests pass (2026-11-01), with the local LLM mocked.
+FastAPI + SQLite server, Python virtual device, and vanilla-JS admin web for a phone-based VLM monitoring system. M1/M2 are implemented. **M3 (Android app) and M4 (camera/local VLM) are external components and out of scope for this repo (E-04)** — never implement or rebuild them here. Next work is server/web upkeep plus external integration validation (M5), which remains unverified: never claim device/Android/VLM acceptance without evidence. Baseline: 653 pytest tests pass (2026-11-01), with the local LLM mocked.
 
 ## Source of truth (in order)
 
@@ -47,7 +47,7 @@ Use `.venv` (Python 3.12.3 here); never install into the system Python. There is
 
 ## Verification
 
-- Full suite: `.venv/bin/python -m pytest server/tests/ -q` (651 passed, ~35s; LLM APIs are mocked, no key or network needed; the one warning is the Starlette TestClient/httpx deprecation).
+- Full suite: `.venv/bin/python -m pytest server/tests/ -q` (653 passed, ~34s; LLM APIs are mocked, no key or network needed; the one warning is the Starlette TestClient/httpx deprecation).
 - Focused: `.venv/bin/python -m pytest server/tests/test_photos.py -q`, or `... -k test_P05` (tests are named after protocol/requirement IDs).
 - UI: `node --check web/app.js`; browser checks with
   `.venv/bin/python server/tests/agent_ui_browser.py [--monitor|--dashboard|--photos] [--dark]`.

@@ -209,12 +209,16 @@ class MonitorTools:
         if len(devices) > 1:
             raise ToolError('MONITOR_CLARIFY', '삭제할 장치를 하나로 지정해 주세요.')
         scope = 'expired' if re.search(r'만료', self.prompt) else 'all' if re.search(r'모든|모두|전체|전부', self.prompt) else None
+        if scope is None and devices:
+            # "phone001 감시목록을 삭제해줘" is a device-scoped list removal, not
+            # a request to delete every owner's job. Confirmation still follows.
+            scope = 'all'
         if scope is None:
             raise ToolError('MONITOR_CLARIFY', '모든 감시 또는 만료된 감시 중 삭제할 범위를 알려 주세요.')
         plan = self.jobs.prepare_delete(self.authorization, scope=scope, device_id=next(iter(devices), None))
         if plan['count']:
             self.context.pending_action, self.context.pending_delete = 'delete', plan
-        return {'operation': 'preview' if plan['count'] else 'empty',
+        return {'operation': 'preview' if plan['count'] else 'empty', 'device_id': plan['device_id'],
                 **{key: plan[key] for key in ('scope', 'count', 'stopped_count', 'expires_at', 'samples')}}
 
     def _devices(self) -> set[str]:
@@ -371,7 +375,9 @@ class MonitorTools:
                             f" 실행 중·일시정지 감시 {result['stopped_count']}건은 종료했습니다.\n기존 알림·보고·분석 이력은 유지됩니다.")
                 if result['operation'] == 'empty':
                     return '삭제할 감시가 없습니다.'
-                label = '만료된 감시' if result['scope'] == 'expired' else '등록된 모든 감시'
+                device = result.get('device_id')
+                label = (f'{device}의 만료된 감시' if device else '만료된 감시') if result['scope'] == 'expired' \
+                    else (f'{device}의 모든 감시' if device else '등록된 모든 감시')
                 return (f"{label} {result['count']}건을 목록에서 삭제할까요?"
                         f" 실행 중·일시정지 감시 {result['stopped_count']}건은 종료됩니다.\n"
                         "기존 알림·보고·분석 이력은 유지됩니다. 확인하려면 2분 안에 '네, 삭제해줘'라고 답해 주세요.")
