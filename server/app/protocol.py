@@ -18,6 +18,8 @@ KNOWN_TYPES = {
     "error",
     "sms_send",
     "sms_result",
+    "photo_capture",
+    "photo_result",
 }
 ERROR_CODES = {
     "INVALID_JSON",
@@ -37,6 +39,18 @@ SMS_ERRORS = {
     "SMS_PERMISSION_DENIED": "failed", "SMS_SIM_UNAVAILABLE": "failed",
     "SMS_POLICY_DENIED": "failed", "SMS_BUSY": "failed", "SMS_SEND_FAILED": "failed",
     "SMS_EXPIRED": "expired", "SMS_STATUS_UNKNOWN": "unknown",
+}
+PHOTO_ERRORS = {
+    "PHOTO_SHARING_DISABLED", "DEVICE_BUSY", "CAMERA_UNAVAILABLE", "PHOTO_EXPIRED",
+    "PHOTO_TOO_LARGE", "PHOTO_FORMAT_UNSUPPORTED", "PHOTO_INVALID_IMAGE", "PHOTO_HASH_MISMATCH",
+    "PHOTO_UPLOAD_CONFLICT", "PHOTO_UPLOAD_FAILED", "PHOTO_REQUEST_CLOSED", "PHOTO_CONTENT_GONE",
+    "DEVICE_OFFLINE", "INTERNAL_ERROR",
+    "PHOTO_NOT_SUPPORTED", "PHOTO_RATE_LIMITED", "PHOTO_ACK_TIMEOUT", "PHOTO_TIMEOUT",
+    "PHOTO_NOT_READY", "SERVER_RESTARTED", "INVALID_PAYLOAD",
+    "PHOTO_RESOLUTION_EXCEEDED", "PHOTO_METADATA_FORBIDDEN", "PHOTO_TRAILING_DATA", "PHOTO_EMPTY_IMAGE",
+    "PHOTO_LENGTH_REQUIRED", "PHOTO_LENGTH_INVALID", "PHOTO_LENGTH_MISMATCH",
+    "PHOTO_CAPTURE_TIME_INVALID", "PHOTO_HASH_INVALID", "PHOTO_UPLOAD_TIMEOUT",
+    "PHOTO_CONTENT_TYPE_INVALID",
 }
 
 
@@ -88,7 +102,7 @@ def validate_envelope(msg: dict, url_device_id: str) -> str | None:
     if not isinstance(msg["timestamp"], str) or not _has_tz(msg["timestamp"]):
         return "INVALID_PAYLOAD"
     rid = msg["request_id"]
-    if msg["type"] in ("sms_send", "sms_result"):
+    if msg["type"] in ("sms_send", "sms_result", "photo_capture", "photo_result"):
         if not sms_uuid(rid) or not sms_uuid(msg["message_id"]):
             return "INVALID_PAYLOAD"
     elif msg["type"] in ("query", "query_result"):
@@ -185,6 +199,24 @@ def payload_validation_issue(type_: str, payload: dict) -> str | None:
             return "error.error_code must be a protocol error code"
         if not _len_ok(payload.get("error_message"), 1, 2000):
             return "error.error_message must be a string of 1..2000 characters"
+        return None
+    if type_ == "photo_result":
+        if payload.get("status") == "error":
+            code = payload.get("error_code")
+            if not isinstance(code, str) or code not in PHOTO_ERRORS:
+                return "photo_result.error_code must be a photo error code"
+            if not _len_ok(payload.get("error_message"), 1, 500):
+                return "photo_result.error_message must be a string of 1..500 characters"
+        elif payload.get("status") == "success":
+            if not isinstance(payload.get("capture_timestamp"), str) or not _has_tz(payload["capture_timestamp"]):
+                return "photo_result.capture_timestamp must include timezone"
+            length = payload.get("byte_length")
+            if type(length) is not int or not 1 <= length <= 2097152:
+                return "photo_result.byte_length must be an integer of 1..2097152"
+            if not isinstance(payload.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", payload["sha256"]):
+                return "photo_result.sha256 must be lowercase SHA256 hex"
+        else:
+            return "photo_result.status must be success or error"
         return None
     if type_ == "sms_result":
         if not sms_uuid(payload.get("command_message_id")):

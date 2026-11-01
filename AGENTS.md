@@ -1,23 +1,27 @@
 # AGENTS.md — edge-vlm
 
-> M1+M2 done (server, virtual device, admin web UI, v0.2.5 + E-05 local text analysis; 110 tests pass as of 2026-10-29). **M3 (Android) and M4 (camera/local VLM) are out of scope for this repository: another developer has already implemented them.** Do not implement or rebuild them here. Next work is server/web upkeep and integration validation with the external implementation (M5); external validation remains unverified. Do not build unsolicited infrastructure. Management UI was replaced at v0.2; previous versions are recoverable via `git tag v0.1` / `v0.2`. UI changelog lives in `README.md` — do not duplicate it here.
+FastAPI + SQLite server, Python virtual device, and vanilla-JS admin web for a phone-based VLM monitoring system. M1/M2 are implemented. **M3 (Android app) and M4 (camera/local VLM) are external components and out of scope for this repo (E-04)** — never implement or rebuild them here. Next work is server/web upkeep plus external integration validation (M5), which remains unverified: never claim device/Android/VLM acceptance without evidence. Baseline: 614 pytest tests pass (2026-11-01), with the local LLM mocked.
 
 ## Source of truth (in order)
 
-1. `docs/edge_vlm_websocket_protocol_v1.0.md` — wire contract (endpoints, envelope, ACK, errors, timeouts). Wins on any conflict.
+1. `docs/edge_vlm_websocket_protocol_v1.0.md` — wire contract; wins on any conflict.
 2. `docs/edge_vlm_mvp_requirements_v1.0.md` — product behavior (AND/SRV/WEB/NFR IDs).
-3. `docs/implementation-plan.md` — repository gates: M1 → M2 → external integration validation/M5. M3/M4 implementation gates do not apply here (E-04); retain their requirements as external integration acceptance criteria. Never assume external validation passed without evidence.
-4. Spec change needed? Do not edit code first: append proposal + affected tests to `docs/decisions.md` (existing records E-01…E-08) and ask the user.
+3. `docs/implementation-plan.md` — gates: M1 → M2 → external validation/M5 (M3/M4 gates do not apply here).
+4. `docs/decisions.md` — accepted records E-01…E-24; read the relevant E-xx before changing behavior.
+5. Extension/operations docs: `docs/edge_vlm_sms_protocol_v1.0.md` (E-20), `docs/edge_vlm_photo_protocol_v1.0.md` (E-23), `docs/runtime-configuration.md` (E-21), `docs/agent.md`, `docs/monitor-jobs.md`, `docs/LLM서버연동명세서.md`.
 
-## Environment & stack
+Need a spec change? Do not edit code first: append a proposal + affected tests to `docs/decisions.md` and ask the user.
 
-- E-21 operational settings live in root `runtime-config.json` (`EDGE_VLM_RUNTIME_CONFIG_PATH` override), independently of LLM connection `config.json`. Four `prompts/*.md` files supply static LLM system prompts. Policy and prompt contents are cached at import/startup; restart after changes. Relative prompt paths resolve against the runtime JSON directory. Invalid runtime policy/prompt files fail startup with a sanitized error. Existing explicit MONITOR/AGENT env overrides remain supported. New Job defaults do not modify existing DB Jobs. See `docs/runtime-configuration.md`.
+## Layout
 
-- Always use `.venv` (Python 3.12.3 in this environment); never install into the system Python; keep `server/requirements.txt` minimal and stable.
-- FastAPI, single Uvicorn worker (`--workers 1`), SQLite (`data/`, gitignored). Vanilla HTML/CSS/JS served by the same process (`/` → `web/`, `/static`); no SPA framework, no MQTT/Redis/Kafka/broker.
-- **No dotenv loader**: `server/app/config.py` reads `EDGE_VLM_*` env vars at import time only. `.env.example` is just a template — export the vars on the command line every run. `EDGE_VLM_REQUIRE_ADMIN_AUTH=true` is the default; set false for local dev only.
-- Config values (`DB_PATH`, admin creds…) are module-level constants; tests monkeypatch them and then `importlib.reload(main)` — so import `server.app.main` *inside* fixtures after patching, as `server/tests/conftest.py` does.
-- E-05/E-06 history analysis uses an existing OpenAI-compatible local LLM per `docs/LLM서버연동명세서.md`; never start models or use public OpenAI endpoints. Root `config.json` configures the endpoint/model/options; `EDGE_VLM_CONFIG_PATH` can select another file. Export the key variable named by `llm.api_key_env` before server startup. Explicit legacy `LOCAL_LLM_BASE_URL`/`LOCAL_LLM_TIMEOUT_SEC` env values override JSON. JSON/env are read at import time; restart after changes. The SDK key stays server-side and out of JSON; history analysis is text-only and independent of device queries.
+- `server/app/main.py` — FastAPI app, admin REST, device WS endpoint, lifespan/sweeper. Monitor/photo routers are registered from `monitor_jobs.py`, `monitor_alerts.py`, `photos.py`.
+- `server/app/protocol.py` envelope/payload validation; `db.py` SQLite schema; `connections.py` in-memory `device_id→socket`; `queries.py`; `auth.py`; `provision.py` CLI.
+- Feature services: `analysis.py` (history analysis), `agent*.py` (Agent + tools), `monitor_*.py` (J1–J7), `sms.py`, `photos.py`.
+- `simulator/virtual_device.py` — CLI virtual device with fault-injection modes.
+- `web/` — vanilla HTML/CSS/JS served by the same process at `/` and `/static`; no SPA framework, no broker.
+- `server/tests/` — pytest. `server/tests/browser/*.js` are CDP UI checks; `live_*.py` are opt-in real-LLM acceptance scripts.
+- SQLite schema uses `CREATE TABLE IF NOT EXISTS`; new columns go in the additive `MONITOR_EVALUATOR_COLUMNS` map in `db.py` (no migration tool).
+- Single Uvicorn worker is mandatory: sockets and APScheduler live in process memory.
 
 ## Commands
 
@@ -39,58 +43,57 @@ EDGE_VLM_DB_PATH=./data/edge_vlm.db EDGE_VLM_ADMIN_USERNAME=admin EDGE_VLM_ADMIN
 # fault-injection modes: --mode normal|camera-fail|vlm-fail|busy|always-busy|slow|no-ack|no-result|no-hello
 ```
 
-## Verification by change impact
+Use `.venv` (Python 3.12.3 here); never install into the system Python. There is no CI or lint/typecheck config — pytest, `node --check`, and the Chromium harness are the checks.
 
-Choose checks by the behavior affected, not the number of edited lines or the file name. Use the smallest scope that can detect a meaningful regression; a one-line authentication change can require the full suite, while a label in a shared JS file does not.
+## Verification
 
-| Change | Required checks | Full Python suite? |
-|---|---|---|
-| Documentation, comments, task/progress records | Review content/links and `git diff --check` | No |
-| Labels, placeholders, colors, spacing, simple CSS | Review changed output; run `node --check web/app.js` only if JS changed. Check the affected screen when layout/wrapping/visibility could change | No |
-| UI behavior: ordering, polling, dialogs, reset, streaming | JS syntax check, relevant existing UI/API tests, and a focused browser/DOM check of the affected flow. Layout changes: desktop and mobile | No, unless backend impact also warrants it |
-| Isolated API/service/simulator logic or valid configuration-value change | Relevant test functions/files; configuration values also need parsing/type checks. Add a focused regression test for meaningful new behavior/bug fixes | No, if the impact is understood and isolated |
-| Authentication/security, wire validation/ACK/query state machine, DB schema/migration, startup/recovery, shared backend configuration loader, dependencies, broad refactor | Relevant focused tests first, then `.venv/bin/python -m pytest server/tests/ -q`. Include JS/browser checks only when the UI is affected | Yes |
+- Full suite: `.venv/bin/python -m pytest server/tests/ -q` (614 passed, ~34s; LLM APIs are mocked, no key or network needed; the one warning is the Starlette TestClient/httpx deprecation).
+- Focused: `.venv/bin/python -m pytest server/tests/test_photos.py -q`, or `... -k test_P05` (tests are named after protocol/requirement IDs).
+- UI: `node --check web/app.js`; browser checks with
+  `.venv/bin/python server/tests/agent_ui_browser.py [--monitor|--dashboard|--photos] [--dark]`.
+  It drives an installed Chromium/headless shell over CDP (no Playwright package), renders the real HTML/CSS/JS with mocked API/SSE, and writes screenshots to `/tmp/edge-vlm-*-ui-*.png`.
+- Opt-in live acceptance (real local Qwen, temp DB, synthetic WS; prompts for the key with getpass): `.venv/bin/python server/tests/live_agent_browser.py` and `python -m server.tests.live_monitor_agent`. Never point these at the operational DB or commit keys.
+- Choose scope by behavior, not diff size (repo convention):
+  - docs/comments/task records → content review + `git diff --check`
+  - copy/CSS → inspect the affected screen; `node --check` only if JS changed
+  - UI behavior → syntax check, relevant UI/API tests, focused browser flow (desktop + mobile when layout changes)
+  - isolated API/service/config-value change → relevant tests; add a regression test for meaningful new behavior
+  - auth/security, wire/ACK/query state machine, DB schema, startup/recovery, shared config loader, dependencies, broad refactor → focused tests, then the full suite
+  - full suite also for milestone/release verification or when asked.
+- Do not add tests that only pin wording/colors. Reproduce a bug before fixing it. Never delete or skip failing tests. Report unrun checks as `not run`. Run the relevant checks once after the final change; don't re-run them just to update test-result notes.
 
-- Full suite is also required for milestone completion, release verification, or an explicit user request. Current baseline: 110 passed, with local LLM APIs mocked.
-- Examples of focused runs: `.venv/bin/python -m pytest server/tests/test_analysis.py -q`, `.venv/bin/python -m pytest server/tests/test_heartbeat.py -q`, or `.venv/bin/python -m pytest server/tests/test_m1_protocol.py -k test_P05 -q`.
-- Do not add automated tests that only pin wording/colors or duplicate implementation. For logic changes, prefer tests of observable behavior and reproduce the bug before fixing it.
-- Run relevant checks once after the final code change. Do not repeat them solely for test-result documentation edits or broaden testing after success without a new change, failure, or unresolved concern.
-- Escalate scope when a failure or uncertain dependency indicates wider impact; preserve failures and investigate rather than skipping tests.
-- Real LLM/device/network checks are needed for changes to connection/compatibility or explicit integration requests, not for every label/UI edit. Use synthetic data and report checks that were not run honestly.
+## Config / runtime gotchas
+
+- No dotenv: `server/app/config.py` reads `EDGE_VLM_*` env at import time; `.env.example` is only a template. Restart after any config change.
+- Two root configs: `config.json` (LLM endpoint/model/options, `server.heartbeat_interval_sec`) and `runtime-config.json` (monitor/scheduler/Agent/SMS policy + prompt paths). Overrides: `EDGE_VLM_CONFIG_PATH`, `EDGE_VLM_RUNTIME_CONFIG_PATH`. The LLM key is read only from the env var named by `llm.api_key_env`; never put keys in JSON.
+- `runtime-config.json` and `prompts/*.md` are validated/cached at startup; invalid values fail startup with a sanitized error. Relative prompt paths resolve against the runtime JSON's directory. Explicit `EDGE_VLM_MONITOR_*` / `EDGE_VLM_AGENT_*` env values still override JSON.
+- Tests monkeypatch module-level constants (`DB_PATH`, admin creds) and then `importlib.reload(main)`, so import `server.app.main` inside fixtures (see `server/tests/conftest.py`).
+- `EDGE_VLM_REQUIRE_ADMIN_AUTH` defaults to true; only disable for local dev.
+- When changing anything under `web/`, bump the `?v=` query for that asset in `web/index.html` — stale browser caches have caused reported "fix not applied" bugs.
+- User-facing docs and UI text are Korean; keep new strings Korean.
 
 ## Wire contract — do not invent
 
-- E-20 SMS extension is approved by the user's server implementation request. `docs/edge_vlm_sms_protocol_v1.0.md` defines negotiated `sms_v1`, `sms_send`/`sms_result`, SMS request IDs and commit ACKs. Its recipient/body and result retry exceptions apply only to SMS; the legacy rules below remain unchanged for other types. Direct Agent SMS is implemented; monitoring-triggered SMS actions remain unimplemented and actual Android/SIM integration acceptance remains unverified as recorded in TASKS.md.
-
-- Paths are exact: `WS /ws/v1/devices/{device_id}`, `GET /api/v1/devices`, `GET /api/v1/reports?device_id=..&limit=50`, `POST /api/v1/devices/{device_id}/queries`, `GET /api/v1/queries/{request_id}`, `GET /health`. No shortcuts like `/api/query`. Admin-auth'd `POST /api/v1/auth/login`, `DELETE /api/v1/messages` also exist.
-- Envelope always: `protocol_version:"1.0"`, `type`, `message_id` (UUIDv4, kept on retry), `device_id` (`^[A-Za-z0-9_-]{1,64}$`, must match URL), `timestamp` (tz-aware), `request_id` (UUID for query-family else `null`), `payload` (object).
-- Limits: 64 KiB UTF-8 bytes per message (close 1009 if over); `text` 1–4000 chars, `prompt` 1–2000 chars, `timeout_sec` 1–120 (default 60). Unknown fields ignored; missing/type errors, bad version → `error`, never add new types/codes.
-- `hello` within 5s of connect; no `report`/`event`/`query_result` before `hello_ack`. Duplicate `device_id` connection: kill old with 1008. Unregistered `device_id` steps: auth fails → close; query POST → `404 + DEVICE_OFFLINE` (judgment call, see README) vs offline device `409`.
-- `report`/`event`: server ACKs only **after** SQLite COMMIT; dedup on `UNIQUE(device_id, message_id)`, resend-ACK `status:duplicate`. Device keeps unacked messages in a persistent queue (keep `event` over old `report` at capacity), same `message_id` on retry. `status` follows `hello_ack.heartbeat_interval_sec` from `config.json` server settings (currently 60s; fallback 30s), snapshot persisted in `device_status`, best-effort, never retransmitted.
-- Query: `POST` returns `202 + request_id` immediately (never block on VLM); browser polls `GET` every 1s. States `pending→accepted→completed|failed|timed_out`, terminal states immutable. Device `ack(query)` ≤5s (acceptance only), one concurrent query per device (excess → `query_result error DEVICE_BUSY`), `capture_mode:fresh_frame` only, check `expires_at` before inferring, late results ignored. Offline at POST → `409 DEVICE_OFFLINE`; mid-query disconnect → `failed/DEVICE_OFFLINE`; no result in timeout → `timed_out/QUERY_TIMEOUT`; never auto-retry `query` after reconnect.
-- Connection mgmt: in-memory `device_id→socket` only (never DB); restart resets all to `offline` and fails pending queries (no durable retry queue). Client reconnect: exponential backoff + jitter (cap 30s). WS Ping/Pong per protocol doc defaults: server Ping 20s / Pong timeout 20s (configurable server-side).
+- Exact paths: `WS /ws/v1/devices/{device_id}`, `GET /api/v1/devices`, `GET /api/v1/reports?device_id=..&limit=50`, `POST /api/v1/devices/{device_id}/queries`, `GET /api/v1/queries/{request_id}`, `GET /health`. Also: `POST /api/v1/auth/login`; admin-auth'd: `DELETE /api/v1/messages`, `POST /api/v1/analysis`, `POST /api/v1/agent`. Monitor/photo endpoints are documented in their own docs (photo PUT authenticates the device token, not admin). No aliases like `/api/query`, and no new message types or error codes outside the documented negotiated extensions.
+- Envelope always: `protocol_version:"1.0"`, `type`, `message_id` (UUIDv4, reused on retry), `device_id` (`^[A-Za-z0-9_-]{1,64}$`, must match URL), tz-aware `timestamp`, `request_id` (UUID for query family, else `null`), object `payload`.
+- Limits: 64 KiB UTF-8 per message (close 1009 if over); `text` 1–4000 chars, `prompt` 1–2000, `timeout_sec` 1–120 (default 60).
+- `hello` within 5s; no `report`/`event`/`query_result` before `hello_ack`. A duplicate `device_id` connection evicts the old one with 1008.
+- `report`/`event`: ACK only after the SQLite COMMIT; dedup on `UNIQUE(device_id, message_id)` with `status:duplicate` on resend. `status` snapshots are best-effort and never retransmitted.
+- Query: POST returns `202 + request_id` immediately; one concurrent query per device (excess → `DEVICE_BUSY`); `capture_mode:fresh_frame` only; terminal states immutable; registered-offline POST → `409`, unregistered device → `404 + DEVICE_OFFLINE` (judgment call, see README), mid-query disconnect → `failed/DEVICE_OFFLINE`, timeout → `timed_out/QUERY_TIMEOUT`; never auto-retry a query after reconnect.
+- Connections live only in memory; restart marks all devices offline and fails pending queries (no durable retry queue). Client reconnect uses exponential backoff + jitter (cap 30s).
+- SMS and photos are negotiated optional extensions (`sms_v1`, `photo_v1`); read their protocol docs before touching them.
 
 ## Security / scope guards
 
-- `Authorization: Bearer <device_token>` on WS upgrade only (never query string); store hash not plaintext; never log tokens, headers, images, or raw prompts. `ws://` localhost only; real networks require WSS/HTTPS + admin auth (default-on, separate from device tokens).
-- Text-only payloads. No image/base64/video/audio upload — verify with traffic capture. VLM output is suspicion text, never a safety guarantee (surface in UI).
-- Secrets (`.env`, tokens, keys, captures) never committed; only `.env.example` with placeholders.
+- Device auth is `Authorization: Bearer <device_token>` on the WS upgrade (and E-23 request-bound photo PUT); tokens are hashed, never logged, never placed in query strings.
+- WS payloads stay text-only. The only image path is E-23's authenticated raw-JPEG HTTPS PUT/GET (≤2 MiB, long edge ≤1280 px, 5-minute retention); no base64/video/audio upload.
+- Never log tokens, headers, raw prompts, SMS recipients/bodies, or images. Secrets and captures stay out of git (`.env.example` only).
+- `ws://` is for localhost; real deployments need WSS/HTTPS plus admin auth. Use only the configured local OpenAI-compatible endpoint — never call public OpenAI or start model servers. VLM output is suspicion text, never a safety guarantee — the UI must keep saying so.
+- Do not build unsolicited infrastructure (brokers, extra services, Android/VLM code).
 
 ## Multi-agent workflow
 
-Follow this process strictly.
-
-**1. Prepare**
-- Read `TASKS.md` and `PROGRESS.md` before starting work to pick up context from previous agents.
-- Map your assigned task to requirement/protocol IDs (P-xx / SRV-xxx / AND-xxx).
-
-**2. Code & git rules**
-- **Patch, don't rewrite**: edit only the parts you need; never overwrite whole files (avoids truncation and losing other agents' work).
-- **Type hints** on every function and method.
-- **Don't delete** existing behavior or other agents' changes; check blast radius before large edits.
-- **TDD for behavior changes**: write a focused failing test first where useful, then verify at the scope defined above. Documentation and cosmetic changes do not require new tests. Never delete or skip failing tests just to pass.
-
-**3. Hand off**
-- Update your task status in `TASKS.md`.
-- Record key changes, test pass/fail results, and repro commands in `PROGRESS.md`.
-- Mark unverified work as `not run` and leave clear known issues / open risks for the next agent. Only move to the next milestone gate after passing the current one.
+1. Read `TASKS.md` and `PROGRESS.md` first; map work to P-xx / SRV-xxx / WEB-xxx / E-xx IDs.
+2. Patch, don't rewrite. Type hints on every function/method. Don't delete other agents' behavior; check blast radius. The working tree often has uncommitted work from other agents — never revert or clean it.
+3. TDD for behavior changes: write a focused failing test first where useful.
+4. Hand off: update task status in `TASKS.md`, record changes/tests/repro commands and known risks in `PROGRESS.md`, and mark unverified work `not run`.

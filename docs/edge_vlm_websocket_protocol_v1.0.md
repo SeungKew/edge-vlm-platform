@@ -8,6 +8,13 @@
 
 ## 1. 목적 및 범위
 
+2026-10-31 E-23 확장: [현장 사진 프로토콜 v1.0](edge_vlm_photo_protocol_v1.0.md)의
+`photo_v1` 양방향 협상에 성공한 연결은 `photo_capture`/`photo_result`와 관련request_id/수락ACK를
+지원한다. 장치 상세 버튼으로 요청하고 단말의 로컬 체크박스가 허용한 단일JPEG에 한해
+요청별 HTTPS PUT 전송·5분 임시 보존·관리자 GET을 허용한다. 이는 아래 WS전용/이미지금지
+조항의 제한적 예외다. WS는 여전히JSON 텍스트/64KiB이며 사진/base64를 넣지 않는다.
+권한 상태는 서버로 통지하지 않고 요청 시OFF를 거절한다. 기존query/report/event/SMS는 유지한다.
+
 2026-10-31 E-20 확장: SMS 기능은 별도 [SMS 발송 프로토콜 v1.0](edge_vlm_sms_protocol_v1.0.md)의
 `sms_v1` 양방향 협상에 성공한 연결에만 적용한다. SMS에 한해 신규 sms_send/sms_result,
 관련 request_id, 수신번호·본문 전송 및 결과 저장 ACK/재전송 예외를 허용한다.

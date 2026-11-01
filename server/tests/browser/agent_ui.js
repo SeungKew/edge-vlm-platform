@@ -18,7 +18,7 @@ window.fetch = async (url, options = {}) => {
   const json = value => new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
   if (path === "/api/v1/devices") return json({ devices: __mock.devices || [{ device_id: "phone001", name: "1번 현장", connection_state: "online", last_seen_at: new Date().toISOString(), app_version: "test", status: null }] });
   if (path.startsWith("/api/v1/reports")) return json({ reports: __mock.reports });
-  if (path.startsWith("/api/v1/monitor-jobs")) return json({ jobs: [] });
+  if (path.startsWith("/api/v1/monitor-jobs")) return json({ jobs: __mock.monitorJobs || [] });
   if (path === "/api/v1/monitor-alerts/stream") {
     const stream = new ReadableStream({ start(controller) {
       options.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")), { once: true });
@@ -170,6 +170,18 @@ window.fetch = async (url, options = {}) => {
     await wait(() => $("query-answer").textContent.includes("기존 실시간 답변"));
     check("기존 두 입력 기능 유지", __mock.calls.includes("/api/v1/analysis") && __mock.calls.some(path => path.includes("/devices/phone001/queries")));
     $("legacy-tools").open = false;
+    __mock.monitorJobs = [{ job_id: "00000000-0000-4000-8000-000000000001", device_id: "phone001",
+      condition_text: "삭제 검증 감시", status: "expired", mode: "event_driven", starts_at: new Date(Date.now() - 3600000).toISOString(),
+      expires_at: new Date(Date.now() - 1000).toISOString() }];
+    await refreshMonitor();
+    await complete(await send("만료된 감시 목록을 지워"), "만료된 감시 1건을 목록에서 삭제할까요?", [
+      { tool: "delete_monitor_jobs", operation: "preview", scope: "expired", count: 1, stopped_count: 0 }]);
+    check("목록 삭제 확인 전 항목 유지", $("monitor-job-list").children.length === 1 && last().textContent.includes("삭제 확인 대기"));
+    const deletion = await send("그래, 지워"); __mock.monitorJobs = [];
+    await complete(deletion, "감시 목록에서 1건을 삭제했습니다.", [
+      { tool: "delete_monitor_jobs", operation: "deleted", scope: "expired", count: 1, stopped_count: 0 }]);
+    await wait(() => $("monitor-job-list").children.length === 0);
+    check("실제 삭제 영수증과 목록 자동 갱신", last().textContent.includes("감시 목록 삭제 · 1건"));
     for (let n = 0; n < 11; n++) await complete(await send("질문 " + n), "답변 " + n);
     check("대화 10개 상한", document.querySelectorAll(".agent-exchange").length === 10 && !$("agent-messages").textContent.includes("질문 0"));
     check("대화 원문을 저장소에 쓰지 않음", [sessionStorage, localStorage].every(storage => !Array.from({ length: storage.length }, (_, i) => storage.getItem(storage.key(i))).some(value => /질문 10|답변 10/.test(value))));

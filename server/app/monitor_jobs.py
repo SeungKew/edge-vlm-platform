@@ -106,7 +106,7 @@ def relative_seconds(text: str) -> int:
 
 def public(row: dict) -> dict:
     internal = {"idempotency_key", "request_hash", "consecutive_matches", "condition_latched",
-                "last_triggered_at", "last_observed_at", "evaluation_generation"}
+                "last_triggered_at", "last_observed_at", "evaluation_generation", "deleted_at"}
     return {key: value for key, value in row.items() if key not in internal}
 
 
@@ -144,6 +144,8 @@ class MonitorService:
             existing = self.store.conn.execute(
                 "SELECT * FROM monitor_jobs WHERE owner_id=? AND idempotency_key=?", (owner, key)).fetchone()
             if existing is not None:
+                if existing['deleted_at'] is not None:
+                    fail(409, "삭제된 감시의 등록 키입니다. 새 요청으로 등록해 주세요.")
                 # A restart can change defaults; omitted fields on a retry retain the saved snapshot.
                 retry_values = request.model_dump(mode="json")
                 for field in ("confirmations", "cooldown_seconds"):
@@ -196,7 +198,7 @@ class MonitorService:
         owner = self.owner(authorization)
         self.expire()
         with _lock:
-            row = self.store.conn.execute("SELECT * FROM monitor_jobs WHERE job_id=? AND owner_id=?", (job_id, owner)).fetchone()
+            row = self.store.conn.execute("SELECT * FROM monitor_jobs WHERE job_id=? AND owner_id=? AND deleted_at IS NULL", (job_id, owner)).fetchone()
         if row is None:
             fail(404, "Unknown monitor Job")
         return public(dict(row))
@@ -211,7 +213,7 @@ class MonitorService:
         if device_id is not None and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", device_id) is None:
             fail(422, "Invalid device_id")
         self.expire()
-        clauses, args = ["owner_id=?"], [owner]
+        clauses, args = ["owner_id=?", "deleted_at IS NULL"], [owner]
         for column, value in (("device_id", device_id), ("status", status)):
             if value is not None:
                 clauses.append(f"{column}=?")
@@ -230,7 +232,7 @@ class MonitorService:
         self.expire()
         with _lock, self.store.conn:
             now = utcnow().isoformat()
-            row = self.store.conn.execute("SELECT * FROM monitor_jobs WHERE job_id=? AND owner_id=?", (job_id, owner)).fetchone()
+            row = self.store.conn.execute("SELECT * FROM monitor_jobs WHERE job_id=? AND owner_id=? AND deleted_at IS NULL", (job_id, owner)).fetchone()
             if row is None:
                 fail(404, "Unknown monitor Job")
             if row["status"] in ("expired", "cancelled"):
@@ -248,6 +250,60 @@ class MonitorService:
                     (target, now, due, job_id, owner))
             updated = self.store.conn.execute("SELECT * FROM monitor_jobs WHERE job_id=? AND owner_id=?", (job_id, owner)).fetchone()
             return public(dict(updated))
+
+    def prepare_delete(self, authorization: str | None, *, scope: str, device_id: str | None = None) -> dict:
+        """Freeze a bounded owner-scoped list; no model-provided selectors or implicit pages."""
+        owner = self.owner(authorization)
+        if scope not in ('all', 'expired'):
+            fail(422, '삭제 범위를 전체 또는 만료된 감시로 지정해 주세요.')
+        self.expire()
+        clauses, params = ['owner_id=?', 'deleted_at IS NULL'], [owner]
+        if device_id is not None:
+            clauses.append('device_id=?')
+            params.append(device_id)
+        if scope == 'expired':
+            clauses.append("status='expired'")
+        with _lock:
+            rows = [dict(row) for row in self.store.conn.execute(
+                'SELECT * FROM monitor_jobs WHERE ' + ' AND '.join(clauses)
+                + ' ORDER BY created_at DESC,job_id LIMIT 1001', params)]
+        if len(rows) > 1000:
+            fail(422, '한 번에 1000건까지 삭제할 수 있습니다. 장치나 상태로 범위를 좁혀 주세요.')
+        return {'scope': scope, 'device_id': device_id, 'job_ids': tuple(row['job_id'] for row in rows),
+                'count': len(rows), 'stopped_count': sum(row['status'] in ('active', 'paused') for row in rows),
+                'expires_at': (utcnow() + timedelta(seconds=120)).isoformat(),
+                'samples': [{key: row[key] for key in ('device_id', 'condition_text', 'status')} for row in rows[:3]]}
+
+    def delete_many(self, job_ids: tuple[str, ...], authorization: str | None, *,
+                    scope: str, device_id: str | None = None) -> dict:
+        """Atomically stop and hide exactly the confirmed IDs; preserve associated evidence."""
+        owner = self.owner(authorization)
+        if (scope not in ('all', 'expired') or not 1 <= len(job_ids) <= 1000
+                or len(set(job_ids)) != len(job_ids)):
+            fail(422, '확인된 삭제 대상을 다시 지정해 주세요.')
+        self.expire()
+        with _lock, self.store.conn:
+            rows = []
+            for start in range(0, len(job_ids), 200):
+                batch = job_ids[start:start + 200]
+                rows.extend(self.store.conn.execute(
+                    f"SELECT * FROM monitor_jobs WHERE owner_id=? AND job_id IN ({','.join('?' for _ in batch)})",
+                    (owner, *batch)).fetchall())
+            if len(rows) != len(job_ids):
+                fail(404, '확인한 감시를 찾을 수 없습니다. 삭제 목록을 다시 확인해 주세요.')
+            if any((scope == 'expired' and row['status'] != 'expired')
+                   or (device_id is not None and row['device_id'] != device_id) for row in rows):
+                fail(409, '확인한 삭제 범위와 감시 상태가 다릅니다. 목록을 다시 확인해 주세요.')
+            selected = [row for row in rows if row['deleted_at'] is None]
+            stamp = utcnow().isoformat()
+            for row in selected:
+                self.store.conn.execute(
+                    "UPDATE monitor_jobs SET deleted_at=?,updated_at=?,next_run_at=NULL,consecutive_matches=0,"
+                    "evaluation_generation=evaluation_generation+1,"
+                    "status=CASE WHEN status IN ('active','paused') THEN 'cancelled' ELSE status END WHERE job_id=?",
+                    (stamp, stamp, row['job_id']))
+        return {'operation': 'deleted', 'scope': scope, 'count': len(selected),
+                'stopped_count': sum(row['status'] in ('active', 'paused') for row in selected)}
 
 
 def build_router(get_db: Callable[[], Database]) -> APIRouter:

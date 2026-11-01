@@ -1,5 +1,79 @@
 # 진행 기록
 
+## 2026-11-01 — AGENTS.md를 현재 저장소 기준으로 정리
+
+- 오래된 기준(110 tests, 2026-10-29)과 결정 문서와 중복되던 E-20/E-23/E-24 요약을 제거하고, 소스 오브 트루스·레이아웃·명령·변경 영향별 검증·설정 함정·wire 계약·보안·인수인계 흐름으로 재구성했다.
+- 코드/설정에서 확인한 내용을 반영했다: Chromium CDP 브라우저 검사와 `--monitor/--dashboard/--photos/--dark`, opt-in live 스크립트와 getpass 키 입력, `web/index.html`의 `?v=` 캐시 갱신, `db.py`의 additive 컬럼 맵, runtime-config/프롬프트 시작 검증, 테스트의 `importlib.reload(main)` 패턴, 614 tests 기준.
+- 검증: `git diff --check` 통과. `.venv/bin/python -m pytest server/tests/ -q` → 614 passed, 1 warning(33.40s, 기존 Starlette/httpx deprecation). 코드·설정·DB·UI는 변경하지 않았다.
+
+## 2026-10-31 — “그래, 지워” 삭제 확인 누락 수정 (E-24)
+
+- 사용자가 “만료된 감시 목록 지워줘” 후 “그래, 지워”를 입력해도 완료되지 않는다고 신고했다. TASKS/PROGRESS, MonitorTools의 pending_delete/확인정규식·native강제선택과 기존 회귀를 읽었다. 관련 SRV-004/006, WEB-003, NFR-002/007. 확인 접두어에 그래가 빠져 이 입력의kind가None으로 남고 저장된 확인 대상을 사용하지 못하는 실패를 재현했다. 신규 자연동의6건과 정확한 두 턴 native1건이 수정 전 모두 실패했다.
+- 삭제 확인 접두어에 그래/그래요/응/좋아요만 추가했다. 쉼표/공백 뒤 지워·삭제해줘와 기존 단독 긍정도 같은 고정 대상에 적용한다. 새 대화·확인 없는 요청으로 삭제할 수 없고, 기존 같은 인증/대화·120초·스냅샷·권한/최종상태 규칙은 유지한다. 부정/취소 동의4건과 범위 변경1건을 보완해 “그래, 모든 감시를 지워”는 만료목록 확인의 실행이 아닌 새 전체 미리보기만 반환하는 것을 확인했다. 운영데이터·UI제품코드/DB/WS는 변경하지 않았다.
+- 집중 `.venv/bin/python -m pytest server/tests/test_monitor_delete.py server/tests/test_agent_monitor.py server/tests/test_agent.py -q --tb=short` →103 passed,1 warning(1.30s). 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` →**614 passed,1 warning(34.59s)**, 기존 Starlette/httpx deprecation이다. 기존602건에 신규12건을 추가했다. SDK MockTransport로 실제 삭제질의→같은conversation의그래지워→native삭제→DB표식을 검증했고 활성Job 보존과 확인 없는 새 대화 차단을 확인했다.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py` →1280/390 각각54건(108), failures=[]. 삭제 후속 입력을 “그래, 지워”로 바꿔 기존 완료 영수증·목록 갱신과 나머지Agent 흐름을 유지했다. testJS문법·py_compile·git diff --check 통과. 테스트는 승인된sandbox밖 합성API/임시DB·모의LLM이며 실운영 삭제/실제Qwen/서버 재시작은 NOT RUN. README/운영가이드/결정에 동의 표현을 반영했다. 적용 시 서버를 재시작하고 첫 삭제 요청부터 다시 시작해야 한다(재시작 시 이전 확인은 복원하지 않음).
+
+## 2026-10-31 — “모든/만료된 감시 목록을 지워” 실제 목록 제거 (E-24)
+
+- 두 원문이 intent=read였고 실제 삭제 도구가 없음을 신규4검사의 실패로 확인했다. TASKS/PROGRESS, MonitorService/AgentRegistry·대화확인·평가기/주기실행·프런트 목록갱신을 읽고 E-24에 요청/안전한 목록 제거 방식·영향 시험을 먼저 기록했다. 관련 SRV-004/005/006, WEB-003, NFR-002/007/008/011. 이번 구현은 목록 제거이며 운영Job을 직접 지우거나 WS/Android 계약을 변경하지 않았다.
+- Agent에 delete_monitor_jobs(빈 인자)를 등록하고 지워/삭제를 취소·조회와 분리했다. 서버가 사용자 요청의 전체/만료·선택장치 범위를 확인해 최대1000건 UUID스냅샷/종료건수를 만들고, 같은 인증·대화의120초 내 확인만 적용한다. 새로 추가/만료된 항목은 확장하지 않는다. 모델 범위인자/거절·취소확인·새 대화·확인만료는 삭제할 수 없다. 조회 후 끝내지 못하도록 native tool_choice를 유지하며, preview와 실제deleted의 operation/count/stopped_count를 구분한다. 모델의 성공 문구만으로 완료하지 않는다.
+- monitor_jobs.deleted_at additive migration과 서비스의 원자적 delete_many를 추가했다. 활성/일시정지는cancelled, next_run_at=null, evaluation_generation 증가로 실행/늦은판정을 막는다. 종결 상태는 그대로 보존하고 목록/상세/상태변경에서 제외한다. 내부 Job/등록 중복키·기존 알림/보고/질의/평가는 유지한다. 삭제된 키 생성 재시도는409로 차단해 재생성되지 않는다. 직접 삭제 REST 경로는 추가하지 않았다. Agent 완료 영수증으로 웹 목록을 자동 갱신하며 프롬프트/운영 가이드/요구사항/AGENTS/README도 맞췄다. JS캐시는job-delete다.
+- 신규 `.venv/bin/python -m pytest server/tests/test_monitor_delete.py -q --tb=short` 첫 보완 단계25건 통과(0.40s); 초기에 테스트 데이터의 필수mode 누락2건은 시험준비 오류로 수정했다. 최종 집중 `.venv/bin/python -m pytest server/tests/test_monitor_delete.py server/tests/test_agent_monitor.py server/tests/test_monitor_jobs.py server/tests/test_monitor_periodic.py server/tests/test_monitor_events.py server/tests/test_agent.py -q --tb=short` →192 passed,1 warning(8.53s). 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` →**602 passed,1 warning(34.15s)**, 기존 Starlette/httpx deprecation이다. E-24 신규26건: 원문/native 실제 실행, 확인 전 보존/부정·새대화·시간, 소유권/대상/1000건·원자성, 반복/삭제키, 기존DB/재시작, 이력보존·늦은평가/주기실행 중단을 포함한다.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py` →1280/390 각각54건(108), failures=[]. 삭제 확인 전 목록 유지·확인대기 출처, 실제deleted 영수증/목록갱신 및 기존Agent 흐름을 확인했다. 임시DB/합성자료·모의SDK와 승인된sandbox밖 Chromium/합성API를 사용했다. JS구문(app/agent_ui)·py_compile·git diff --check 통과. 전체 통과 후 기록만 변경했으며 검사를 불필요하게 반복하지 않았다. **NOT RUN:** 실제Qwen의 신규도구 선택/실운영 목록 삭제·운영DB 마이그레이션/서버 재시작·Android/M5. 적용은 서버/프롬프트 재시작·웹 새로고침 후 원문 질의→건수 확인→“네, 삭제해줘” 순서다. 사용자의 기존 변경과 운영 자료는 보존했다.
+
+## 2026-10-31 — 감시 취소 버튼을 상단으로 이동·긴 Job ID 접기
+
+- 사용자가 Job UUID 입력이 어렵고 취소 버튼도 없다고 신고했다. TASKS/PROGRESS, 감시 렌더링/제한 높이·API상태전이·Agent 대상 해석 및 기존 시험을 확인했다. 관련 WEB-001/003, NFR-008, E-18/19. 로컬DB는mode=ro로 상태/시각/장치만 조회했고 expired1건(phone001,12:30~13:00KST)이라 변경 버튼이 없는 것이 정상인 상태였다. 실제 배포화면은 직접 접속하지 않았으며 운영Job을 취소/삭제하지 않았다.
+- 별도로 기존 Chromium에 가시성 검사를 추가해 실행 Job의 취소 버튼이 목록clip 밖으로 밀려 내부 스크롤 없이는 보이지 않는 실패와 ID접기 부재를 재현했다. web/app.js/styles.css에서 일시정지/재개/감시취소를 카드 상단에 배치하고 장치명은 필요시말줄임/전체title, 긴UUID는 Job ID details로 접었다. 기존 취소 확인/서버성공 후 반영/중복 클릭·권한 처리는 재사용한다. 만료/취소는 변경 버튼 대신 종료 안내를 표시한다. “실행 중 감시”라는 전체 목록 제목을 “감시 목록”으로 바꾸고 ID 없는 버튼 관리 안내를 추가했다. 캐시job-actions.
+- 기존 Agent는 변경 가능한 대상이1개일 때 “1번 현장 감시를 취소해 줘”, 동일 대화에서 “방금 등록한 감시를 취소해 줘”로 긴ID 없이 처리한다. 여러 대상은 임의선택하지 않으며 웹 개별버튼으로 관리할 수 있다. Backend/도구 스키마/상태전이/인증·DB/WS·삭제 정책은 변경하지 않았다. 영구삭제나 만료Job 취소 기능은 추가하지 않았다.
+- 검증: `.venv/bin/python server/tests/agent_ui_browser.py --monitor` →1280/390 각각42건(84), failures=[]. 새 가시성/ID접기 및 확인창 거절 시POST없음, 기존 일시정지/재개/취소/종결·실패/필터/페이징·SSE/읽음·로그아웃/다른 기능을 포함한다. `/tmp/edge-vlm-monitor-ui-focused-1280.png`·390을 직접 확인해 상단 취소 버튼을 검토했다. `.venv/bin/python -m pytest server/tests/test_monitor_jobs.py server/tests/test_agent_monitor.py server/tests/test_m2_web.py -q --tb=short` →97 passed,1 warning(3.79s), 기존 Starlette/httpx deprecation이다. JS문법(app/monitor_ui)·git diff --check 통과. 모든 실행은 승인된sandbox밖 합성 API/SSE/임시DB·모의LLM이다. 전체Python/실제Qwen·Android·운영브라우저는 NOT RUN(UI 변경에 따른 집중 검증). 웹 새로고침 필요.
+
+## 2026-10-31 — 사진을 상세 팝업에서 분리해 큰 이미지 창으로 표시
+
+- 사용자 요청은 장치 상세 안의 작은 사진을 별도 큰 창에서 보는 것이다. TASKS/PROGRESS와 기존 팝업·사진 수명/브라우저 검증을 읽었다. 관련 WEB-001/002, NFR-008, E-23 UI이며 backend/DB/WS·이미지 한도·인증/권한/보존 정책은 유지했다.
+- web/index.html에 이미지와 닫기 버튼만 있는 전용photo-dialog를 추가했다. 사진을 받으면 기존 상세 위로 이 창을 열며, 장치 상태/촬영시각·보존 안내는 뒤쪽 상세에 남긴다. CSS는 화면 가장자리12px를 제외한 전체 크기, object-fit:contain으로 종횡비 유지·잘림 없는 확대를 적용했다. 모바일dvh/가로모드에도 대응한다. 캐시 버전은photo-large다.
+- web/app.js는 고정 이미지 요소를 재사용하고 대형창 닫기/ESC에서 즉시object URL을 회수한다. 상세 닫기/다른 상세/로그아웃/단절/만료/오류에서도 대형창을 닫고 사진을 지운다. 닫으면 기존 상세로 돌아와 새 사진을 요청할 수 있다. 별도 새 탭이나 브라우저팝업 허용 설정은 필요하지 않다.
+- TDD: 수정 전 Chromium에서 별도창/화면크기 검사 실패와 새 닫기버튼 부재를 확인했다. 첫 구현에서는 nativeclose의 지연 이벤트 전에 URL회수를 확인하는 검사가 실패했고, 닫기버튼/ESC가 동기적으로 정리하도록 보완했다. 최종 `.venv/bin/python server/tests/agent_ui_browser.py --photos` →1280/390 각각23건(46), failures=[]. 별도창/넓은표시/비율유지 방식·닫기복귀/재요청/ESC/만료 및 기존 오류·늦은응답/상세전환/단절/인증만료를 포함한다. `/tmp/edge-vlm-photo-ui-1280.png`·390을 직접 검토해 이미지 전용 큰 창을 확인했다.
+- 관련 `.venv/bin/python -m pytest server/tests/test_photos.py server/tests/test_m2_web.py -q --tb=short` →52 passed,1 warning(3.28s), 기존 Starlette/httpx deprecation이다. node --check web/app.js 및 photo_ui.js, git diff --check 통과. 승인된sandbox밖 Chromium/합성API·JPEG 및 임시DB를 사용했다. 전체Python/실Android/운영브라우저는 NOT RUN(UI 변경에 따른 집중 검증). 적용에는 웹 새로고침이 필요하다.
+
+## 2026-10-31 — 사진 오류를 단일 원인으로 구분하고 일반 실패 덮어쓰기 방지 (E-23)
+
+- 사용자가 여러 원인을 묶은 오류 대신 명확한 원인을 요청했다. TASKS/PROGRESS, JPEG 검증·HTTP/WS 오류·웹 표시를 확인하고 E-23에 원인별 코드 확장/영향 시험을 기록했다. 관련 SRV-002/003/004/005/006, WEB-002, NFR-002/007. 계약을1.0.1로 갱신했으며 기존photo_v1/envelope/한도/권한/재시도·최종상태 불변은 유지한다.
+- PHOTO_RESOLUTION_EXCEEDED/PHOTO_METADATA_FORBIDDEN/PHOTO_TRAILING_DATA/PHOTO_EMPTY_IMAGE 등으로 해상도·메타데이터·JPEG종료 후 데이터·빈파일을 구분하고 PHOTO_INVALID_IMAGE는 JPEG손상 전용으로 좁혔다. Content-Type과 실제형식, Content-Length 누락/형식/실체불일치, 촬영시각·해시헤더 형식, 실제해시 불일치, 본문15초대기와 요청60초만료도 분리했다. 원인을 나열하지 않고 처음 검증에서 확인된 한 가지 코드/안전문구만 반환한다.
+- photo_requests.upload_error_code를 additive migration으로 추가했다. 인증/장치/발행연결을 검증한 PUT 거절 코드만 저장하고, 단말이 나중에 PHOTO_UPLOAD_FAILED로 일반 보고하면 저장된 원인을 최종오류로 사용한다. 잘못된 인증/다른요청의 실패는 진단을 덮지 못하고, 유효한 재업로드 성공 시 진단을 지운다. PUT 거절만으로 요청을 종료하지 않는다. 원문 헤더/사진/단말오류문구를 저장·노출하지 않는다. 서버에 도달하지 않은 실패는 상세원인 미전달이라고 표시하며, 과거 오류는 소급 추정하지 않는다. 기존 웹이 서버message를 그대로 안전 표시하므로 제품JS/CSS 변경은 없다.
+- TDD: 신규6검사에서 기존 통합코드/일반실패 때문에5건 실패·손상1건 통과를 먼저 확인했다. 이후 집중 `.venv/bin/python -m pytest server/tests/test_photos.py server/tests/test_m1_protocol.py server/tests/test_payload_diagnostics.py -q --tb=short` →87 passed,1 warning(13.04s). 최초 사진집중44건 통과도 확인했다. 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` →**576 passed,1 warning(33.96s)**. 추가11건을 포함하며 기존 Starlette/httpx deprecation이다. 구체적원인→구형단말 일반실패→조회, 실패뒤성공/진단초기화/늦은결과, 새 WS코드/안전문구/재열기, 기존테이블·오류 보존 마이그레이션, 본문시간초과 및 증거 없는 실패의 추측 금지를 검증했다.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py --photos` →1280/390 각각18건(총36), failures=[]다. 해상도/메타데이터 각각 한 문구·사진숨김·재요청허용을 추가하고 기존사진 흐름16개를 유지했다. JS구문·py_compile·문서JSON9개/envelope4개/링크·git diff --check 통과. 모든시험은 승인된sandbox밖의 임시DB/합성JPEG/모의API·WS다. 실Android/실사진/운영DB 마이그레이션·서버재시작 및 과거오류의 실제원인 판별은 NOT RUN. 적용은 서버재시작 후 새 사진 요청으로 확인해야 한다. Android는 가능한 한 원래 HTTP error_code를 반환하도록 공유 스펙에 명시했으며 외부 Android 코드는 변경하지 않았다.
+
+## 2026-10-31 — 사진 요청 오류·이미지 크기 관련성 진단 (E-23)
+
+- 사용자가 웹 사진 요청 오류가 이미지 크기 때문인지 질문했다. TASKS/PROGRESS, PhotoService의 크기/형식/해상도·메타데이터 검사와 오류 매핑을 확인했다. 관련 SRV-003/004/006, WEB-002. 로컬 설정 DB는 SQLite mode=ro로만 읽고 최근 요청의 시각/상태/오류/바이트수·치수만 확인했다. 이미지/토큰/요청 원문은 읽거나 출력하지 않았다.
+- 최근5건은 PHOTO_UPLOAD_FAILED4건, PHOTO_SHARING_DISABLED1건이다. 최신 생성18:19:14 KST(09:19:14 UTC)는failed/PHOTO_UPLOAD_FAILED, byte_length/width/height는null이다. 서버는 검증 성공 시에만 사진 메타데이터를 저장하고 단말의 업로드실패 결과는 원래HTTP 응답을 포함하지 않으므로 이 기록만으로 크기/포맷/인증/연결 중 어느 원인인지 확정할 수 없다. 실행환경에서 uvicorn프로세스/저장된로그를 확인하지 못했으며 배포서버 상태를 추정하지 않았다.
+- 제한은 파일2MiB(2097152bytes)/긴변1280px/JPEG다. 바이트초과는HTTP413/PHOTO_TOO_LARGE, 해상도초과·손상·EXIF/XMP/IPTC/COM 등 금지메타데이터는HTTP422/PHOTO_INVALID_IMAGE다. 사용자에게 웹 문구 또는 Android PUT의HTTP상태/응답error_code를 요청했다. 실제 크기·사진·네트워크 재현은 NOT RUN이며 한도 완화나 코드/운영 데이터 변경을 하지 않았다.
+- 검증: 내용 및 git diff --check 통과. Python/브라우저 테스트는 NOT RUN(읽기 전용 진단·기록만 변경). 외부 사진/M5 인수는 미완료 유지.
+
+## 2026-10-31 — 현장 사진 보기 서버·웹 구현 (E-23)
+
+- 사용자가 draft.2 계획 후 구현을 지시해 E-23을 채택했다. AGENTS/TASKS/PROGRESS, WS/SMS·인증/연결·DB/팝업/기존 브라우저 검증을 읽고 SRV-001/003/004/005/006, WEB-001/002, AND-001/003 및 NFR-001/002/007/008에 매핑했다. 기존 규범/AGENTS의 이미지 금지에 photo_v1 요청 한정 HTTPS JPEG/임시 보존·device token PUT 인증 예외를 연결했다. Android/Agent/감시 자동 촬영/운영 데이터는 변경하지 않았다.
+- 서버: photo_requests additive 테이블과 PhotoService를 추가했다. 양방향 photo_v1 협상, 사진 생성202/상태/요청자별JPEG GET, WS photo_capture/수락ACK/photo_result, 장치토큰·발행연결·요청/기한에 묶인 raw PUT을 구현했다. 공유 체크박스는 서버로 통지/캐시하지 않으며 OFF 응답은 해당 요청만 실패시킨다. WS 성공만으로 완료하지 않고 검증된 HTTP 저장이 기준이다. 응답 유실의 동일JPEG 재PUT은200/duplicate, 다른 사진은409이며 완료/실패는 불변이다.
+- JPEG는 Pillow13으로 실제 디코딩하고 마커/실체/2MiB·1280px/EXIF·XMP·IPTC·COM/다중사진·해시를 검사한다. [Pillow 공식 Image 문서](https://pillow.readthedocs.io/en/stable/reference/Image.html)와 설치 문서를 확인했다. 의존성1개만 requirements에 추가하고 .venv에 Pillow13.0.0을 설치했다. 사진은 `<DB파일명>.photos/`(0700/0600)에 저장하며 gitignore/백업 제외다. 임시파일→검증→최종파일→COMMIT, 실패 시 삭제/재시도, 완료5분TTL·단절/교체/시작복구 삭제, 메타24시간/장치1·전체4진행/64보존예약·128MiB를 적용했다. 삭제 실패 시 조회를 차단하고 신규 저장을503으로 막아 잔류 파일 증가를 방지한다. 파일I/O/디코딩은 threadpool이다.
+- 웹: 장치 상세에 현장 사진 보기 버튼과 로딩·촬영시각·사진·보존기한·오류를 표시한다. 미지원/오프라인만 사전 차단하고 OFF 거절 뒤 재요청을 허용한다. 관리자Bearer fetch→Blob URL, 1초폴링, 요청키, 기한·닫기/상세전환/로그아웃/단절의 중지·URL회수, 늦은 응답 방어를 적용했다. CSS/JS 캐시는photo1. 공유OFF는 완료 사진을 소급 회수하지 않으며 기존5분TTL을 유지한다.
+- TDD: 최초 사진경로404/협상필드누락으로2건 실패 후 구현했다. 최종 `.venv/bin/python -m pytest server/tests/test_photos.py -q --tb=short` →34 passed,1 warning(2.40s). 정상raw PUT/GET, 거절 뒤 새 요청, 악성메타/치수·형식·길이·해시, 인증/타소유자/타장치/옛연결, 중복·응답유실/WS성공만거절, ACK/전체/느린body기한, 진행 중OFF 경합, DB/파일/삭제 실패, 장치간4진행/저장예약·TTL/24시간/시작복구를 포함한다. 이전 관련 사진/SMS/WS/장치조회 집중84건도 통과(13.12s). 최종 `.venv/bin/python -m pytest server/tests/ -q --tb=short` →**565 passed,1 warning(32.75s)**. 기존 Starlette/httpx deprecation이다.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py --photos` →1280/390 각각16건(32), 기본Agent 각52건(104), --monitor 각39건(78), --dashboard1366/1920/1024/768/390에서39/39/35/36/36건(185), 합계399건 통과. 사진 닫기/늦은 생성·콘텐츠/재요청/인증만료/단절·미지원/실제JPEG 디코딩·모바일 폭을 검사하고 `/tmp/edge-vlm-photo-ui-1280.png` 및390 캡처를 직접 검토했다. 최초dashboard는 기존 “상세에img없음” 검사2건 실패: 새 정상photo-image는 허용하면서 원문이 주입한img/onerror 및window.unsafe를 계속 검사하도록 수정해5개 크기를 재검증했다. 테스트 삭제/skip 없다. JS문법·py_compile·문서JSON9개/envelope4개/링크·git diff --check 통과.
+- 환경: sandbox TestClient는 무출력 정지, pip는DNS제한으로 실패해 동일 집중/전체/Chromium 및 .venv 설치를 승인된 sandbox 밖에서 실행했다. 운영DB·실기기·실제LLM은 사용하지 않았다. **NOT RUN:** 실제Android/카메라/모바일망·화면OFF·외부HTTPS/WSS/프록시·트래픽 캡처, 운영DB 적용/실서버 재시작·5분 운영 실측. 서버배포/재시작·photo_v1 단말 재접속·웹 새로고침 필요. 외부PHOTO-P-15/M5 미완료를 유지한다. README/공유계약/결정/요구사항/계획에 기능·운영절차·예외를 반영했다. 기존 사용자 변경은 보존했다.
+
+## 2026-10-31 — 현장 사진 권한을 단말 내부·요청 시 검사로 수정 (E-23)
+
+- 사용자가 체크박스ON/OFF를 서버에 통지하지 않고 사진 요청 시OFF 거절하도록 지시했다. 공유용 초안을1.0.0-draft.2로 수정하고 상태 통지/권한revision/상태ACK/업로드 권한헤더를 제거했다. hello/status에는 권한을 넣지 않고 photo_v1 기능 지원만 협상한다.
+- 요청 시OFF는5초 내 photo_result(error)/PHOTO_SHARING_DISABLED, ON이면ACK→촬영/업로드다. 서버는 해당 요청 실패만 기록하고 이전 결과를 현재 권한으로 캐시하지 않는다. 웹 사전권한 차단을 제거해 OFF거절 후ON 재요청이 가능하도록 했다. 진행 중OFF는 로컬 취소와 해당 요청 오류로 처리하며, 완료 사진은 로컬OFF만으로 회수하지 않고 기존5분TTL을 따른다. 관련 SRV-001/003/004/005/006, WEB-001/002, NFR-001/002/007/008. E-23/TASKS와시퀀스/인수 기준도 맞췄다. 앞의 최초 초안 진행 기록은 당시 설계 이력이다.
+- 검증: `.venv/bin/python /tmp/edge-vlm-photo-doc-check.py` 문서JSON/envelope·로컬링크·인수ID 검사, 권한통지/권한헤더/서버권한캐시 잔존 검토 및 git diff --check 통과. 제품 코드/기존 규범/Android/운영 데이터 변경 없음. 애플리케이션Python/브라우저/실기기·사진전송은 NOT RUN(문서 수정). 구현 채택/외부 M5 인수 대기 유지.
+
+## 2026-10-31 — Android 공유용 현장 사진 프로토콜 초안 (E-23)
+
+- 사용자 요청은 장치 상세의 현장 사진 보기 버튼과 단말 공유 체크박스를 위한 프로토콜 설계다. AGENTS/TASKS/PROGRESS, 기존WS/SMS 계약·요구사항/구현 계획의 이미지 금지·협상/인증 구현을 확인했다. 관련 SRV-001/003/004/005/006, WEB-001/002 및 NFR-001/002/007/008 확장이다.
+- docs/edge_vlm_photo_protocol_v1.0.md에 photo_v1, 공유 상태/revision/반영ACK, 촬영명령/수락ACK/결과 전체JSON, 요청별HTTPS PUT raw JPEG와 관리자 생성/조회/사진GET, 권한철회·동일JPEG재PUT·만료/단절/재시작·자원한도·보존/삭제·PHOTO-P-01~15를 작성했다. HTTP 검증·저장이 완료 기준이며 WS성공만으로 완료하지 않는다. base64/multipart/WS이미지는 사용하지 않는 제안이다.
+- E-23에 기존 텍스트 전용/이미지 금지 및 장치WS전용/토큰 사용 규칙의 예외와 영향 시험을 기록했다. 2MiB/1280px/60초/5분 등은 제안값이며 구현 채택 대기다. 기존 규범/제품 코드/Android/운영 데이터는 수정하지 않았다. 서버의 기존FastAPI에 신규PUT 경로가 필요하며 현재 업로드 지원이 있다는 뜻이 아니다.
+- 검증: `.venv/bin/python /tmp/edge-vlm-photo-doc-check.py`로 JSON11개/envelope6개 UUID·시간·필드, 로컬Markdown 링크와 인수ID15개 검사 통과. 초기 링크 검사에서 기존PROGRESS의 일반 괄호 문장을 링크로 오인해 실패했으며 Markdown 파일 링크만 검사하도록 검증기를 보정했다. 한글 본문 검토와 git diff --check 통과. 애플리케이션Python/브라우저/실Android·사진업로드 PHOTO-P 시험은 NOT RUN(문서만 작성). 외부 M5 미완료 유지.
+
 ## 2026-10-31 — 장치 현황의 최근 관찰에 감시 분석 포함 (E-22)
 
 - 사용자가 report/event와 감시 분석 중 최신 결과를 장치 카드에 표시하는 보완에 동의했다. AGENTS/TASKS/PROGRESS, 장치 카드/상세·타임라인 캐시·주기 질의/평가 저장 경로를 읽고 E-22에 선택적 API 읽기 필드/영향 시험을 기록했다. 관련 SRV-004/005/006, WEB-001/002/003, NFR-002/007/008. 사용자 운영 DB/Job·Android·WS 계약/알림 정책은 변경하지 않았다.

@@ -15,7 +15,7 @@ from .analysis import AnalysisRequest
 from . import config
 from .agent_tools import AgentTools, ToolError, ToolModel
 from .db import Database
-from .monitor_jobs import MonitorCreate, MonitorService, relative_seconds
+from .monitor_jobs import MonitorCreate, MonitorService, relative_seconds, utcnow
 from .monitor_alerts import MonitorAlerts
 
 
@@ -30,6 +30,10 @@ class CreateJobArgs(MonitorCreate):
 
 class JobTargetArgs(ToolModel):
     job_id: UUID | None = None
+
+
+class DeleteJobsArgs(ToolModel):
+    """The server derives and confirms the scope; the model cannot supply a larger set."""
 
 
 class ListJobsArgs(ToolModel):
@@ -52,6 +56,7 @@ MONITOR_TOOL_SCHEMAS = {
     "pause_monitor_job": (JobTargetArgs, "사용자가 지시한 단일 감시를 일시정지합니다. 모호한 대상은 질문하고 다수 변경은 확인을 받으세요."),
     "resume_monitor_job": (JobTargetArgs, "사용자가 지시한 감시를 재개합니다. 취소/만료된 감시는 재개하지 않습니다."),
     "cancel_monitor_job": (JobTargetArgs, "사용자가 지정한 감시를 취소합니다. 여러 감시는 먼저 확인 질문을 해야 하며 취소는 종결 상태입니다."),
+    "delete_monitor_jobs": (DeleteJobsArgs, "사용자의 모든/만료된 감시 목록 삭제 요청을 처리합니다. 인자는 없습니다. 최초 호출은 대상 건수 확인만 하고, 같은 대화의 명시 확인 뒤 호출해야 목록에서 제거합니다. 취소와 다르며 서버가 범위와 권한을 검증합니다."),
     "list_monitor_alerts": (ListAlertsArgs, "현재 관리자의 실제 감시 알림/미확인 수를 조회합니다. 감시 알림은 서버 이력이며 웹을 열면 표시됩니다."),
 }
 
@@ -62,15 +67,16 @@ class MonitorContext:
     last_created: str | None = None
     pending_action: str | None = None
     pending_ids: tuple[str, ...] = ()
+    pending_delete: dict | None = None
     touched: float = 0
 
 
 def intent(prompt: str) -> str | None:
-    if re.search(r"하지\s*(?:마|말|않)|말고|취소\s*안|등록\s*안|방법|예시|설명|가정|요약|인용", prompt):
+    if re.search(r"하지\s*(?:마|말|않)|(?:지우|지워주)지\s*(?:마|말|않)|말고|(?:취소|등록|삭제|지우기)\s*안|방법|예시|설명|가정|요약|인용", prompt):
         return None
     marker = re.search(r"감시|\bjob\b|방금\s*(?:만든|등록)", prompt, re.I)
     if marker:
-        for action, pattern in (("cancel", r"취소|삭제"), ("pause", r"일시\s*정지|중지|멈춰"),
+        for action, pattern in (("delete", r"삭제|지워|지우"), ("cancel", r"취소"), ("pause", r"일시\s*정지|중지|멈춰"),
                                 ("resume", r"다시\s*시작|재개|재시작")):
             if re.search(pattern, prompt):
                 return action
@@ -120,9 +126,19 @@ class MonitorTools:
         self.prompt, self.context, self.turn_id = prompt, context, turn_id
         self.kind = intent(prompt)
         self.bulk_ids: tuple[str, ...] = ()
-        if context.pending_action:
+        self.delete_plan: dict | None = None
+        self.delete_result: dict | None = None
+        delete_confirmation = re.fullmatch(r"\s*(?:네|예|응|그래(?:요)?|확인|동의|좋아(?:요)?)(?:[,，.\s]+(?:(?:모두|전부|전체)\s*)?"
+                                          r"(?:삭제(?:해\s*줘|해\s*주세요|해)?|지워(?:\s*줘|\s*주세요)?))?[.!]?\s*", prompt)
+        if delete_confirmation and re.search(r'삭제|지워', prompt) and self.kind is None:
+            self.kind = 'delete'  # No remembered plan still requires scope/confirmation, never a success claim.
+        if context.pending_action == 'delete':
+            if delete_confirmation:
+                self.kind, self.delete_plan = 'delete', context.pending_delete
+            context.pending_action, context.pending_ids, context.pending_delete = None, (), None
+        elif context.pending_action:
             explicit_action = next((action for action, pattern in (
-                ("cancel", r"취소|삭제"), ("pause", r"정지|중지"), ("resume", r"재개|다시\s*시작"))
+                ("delete", r"삭제|지워|지우"), ("cancel", r"취소"), ("pause", r"정지|중지"), ("resume", r"재개|다시\s*시작"))
                 if re.search(pattern, prompt)), None)
             if (re.fullmatch(r"\s*(?:네|예|확인|동의|좋아)(?:[,，.\s]+(?:(?:모두|전부|전체)\s*)?"
                              r"(?:취소|일시\s*정지|중지|재개|다시\s*시작)(?:해\s*줘|해\s*주세요|해|하자)?)?[.!]?\s*", prompt)
@@ -143,8 +159,10 @@ class MonitorTools:
                 + "; 그 감시=" + (self.context.last_job or "없음")
                 + "; 확인을 요청한 대상: " + ",".join(self.context.pending_ids or self.bulk_ids)) if self.active else ""
 
-    def required_change(self) -> tuple[str, str] | None:
+    def required_change(self) -> tuple[str, str | None] | None:
         """Select a native tool only for an explicit, server-resolved single change."""
+        if self.kind == 'delete':
+            return 'delete_monitor_jobs', None
         if self.kind not in ("pause", "resume", "cancel"):
             return None
         if re.search(r"모두|모든|전부|전체|여러", self.prompt):
@@ -156,6 +174,37 @@ class MonitorTools:
         except (ToolError, HTTPException):
             return None
         return {"pause": "pause_monitor_job", "resume": "resume_monitor_job", "cancel": "cancel_monitor_job"}[self.kind], target
+
+    def _delete(self) -> dict:
+        if self.kind != 'delete':
+            raise ToolError('TOOL_NOT_ALLOWED', '현재 사용자 요청에 감시 목록 삭제 지시가 없습니다.')
+        if self.delete_result is not None:
+            return self.delete_result
+        if self.delete_plan is not None:
+            plan = self.delete_plan
+            if datetime.fromisoformat(plan['expires_at']) <= utcnow():
+                raise ToolError('CONFIRMATION_EXPIRED', '삭제 확인 시간이 지났습니다. 삭제 범위를 다시 요청해 주세요.')
+            result = self.jobs.delete_many(plan['job_ids'], self.authorization,
+                scope=plan['scope'], device_id=plan['device_id'])
+            if self.context.last_job in plan['job_ids']:
+                self.context.last_job = None
+            if self.context.last_created in plan['job_ids']:
+                self.context.last_created = None
+            self.delete_result = result
+            return result
+        if re.search(r'제외|빼고|아닌|않|실행\s*중|일시\s*정지|취소된', self.prompt):
+            raise ToolError('MONITOR_CLARIFY', '삭제 범위를 모든 감시 또는 만료된 감시로 지정해 주세요.')
+        devices = self._devices()
+        if len(devices) > 1:
+            raise ToolError('MONITOR_CLARIFY', '삭제할 장치를 하나로 지정해 주세요.')
+        scope = 'expired' if re.search(r'만료', self.prompt) else 'all' if re.search(r'모든|모두|전체|전부', self.prompt) else None
+        if scope is None:
+            raise ToolError('MONITOR_CLARIFY', '모든 감시 또는 만료된 감시 중 삭제할 범위를 알려 주세요.')
+        plan = self.jobs.prepare_delete(self.authorization, scope=scope, device_id=next(iter(devices), None))
+        if plan['count']:
+            self.context.pending_action, self.context.pending_delete = 'delete', plan
+        return {'operation': 'preview' if plan['count'] else 'empty',
+                **{key: plan[key] for key in ('scope', 'count', 'stopped_count', 'expires_at', 'samples')}}
 
     def _devices(self) -> set[str]:
         found = devices_in_prompt(self.prompt, self.inventory.get_devices(authorization=self.authorization)["devices"])
@@ -259,6 +308,8 @@ class MonitorTools:
             args = MONITOR_TOOL_SCHEMAS[name][0].model_validate(values)
             if name == "create_monitor_job":
                 result = self._create(args)
+            elif name == 'delete_monitor_jobs':
+                result = self._delete()
             elif name == "list_monitor_jobs":
                 items = self.jobs.list(self.authorization, **args.model_dump(exclude={"limit"}), limit=args.limit + 1)
                 result = {"jobs": items[:args.limit], "count": min(len(items), args.limit), "truncated": len(items) > args.limit,
@@ -300,6 +351,20 @@ class MonitorTools:
             raise
 
     def answer(self, model_text: str = "") -> str:
+        if self.kind == 'delete':
+            outcomes = [row for name, row in self.results if name == 'delete_monitor_jobs']
+            if outcomes:
+                result = outcomes[-1]
+                if result['operation'] == 'deleted':
+                    return (f"감시 목록에서 {result['count']}건을 삭제했습니다."
+                            f" 실행 중·일시정지 감시 {result['stopped_count']}건은 종료했습니다.\n기존 알림·보고·분석 이력은 유지됩니다.")
+                if result['operation'] == 'empty':
+                    return '삭제할 감시가 없습니다.'
+                label = '만료된 감시' if result['scope'] == 'expired' else '등록된 모든 감시'
+                return (f"{label} {result['count']}건을 목록에서 삭제할까요?"
+                        f" 실행 중·일시정지 감시 {result['stopped_count']}건은 종료됩니다.\n"
+                        "기존 알림·보고·분석 이력은 유지됩니다. 확인하려면 2분 안에 '네, 삭제해줘'라고 답해 주세요.")
+            return '감시 목록을 삭제하지 않았습니다. ' + (self.last_error or '실제 삭제 도구가 실행되지 않았습니다.')
         writes = [(name, row) for name, row in self.results if name in {
             "create_monitor_job", "pause_monitor_job", "resume_monitor_job", "cancel_monitor_job"}]
         if writes:

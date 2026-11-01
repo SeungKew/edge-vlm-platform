@@ -97,6 +97,12 @@ window.fetch = async (raw, options = {}) => {
     check("장치명과 오프라인 표시", jobItem(2).textContent.includes("2번 현장") && jobItem(2).textContent.includes("오프라인"));
     check("시작 만료 다음 시각 표시", jobItem(2).textContent.includes("시작") && jobItem(2).textContent.includes("만료") && jobItem(2).textContent.includes("다음 확인"));
     check("만료 Job 변경 불가", jobItem(3).textContent.includes("만료") && !jobItem(3).querySelector("button"));
+    const visibleAction = (id, name) => {
+      const button = action(id, name), box = button.getBoundingClientRect(), list = $("monitor-job-list").getBoundingClientRect();
+      return box.top >= list.top && box.bottom <= list.bottom && box.left >= list.left && box.right <= list.right;
+    };
+    check("첫 감시 취소 버튼을 내부 스크롤 없이 찾음", visibleAction(uuid(1), "cancel"));
+    check("긴 ID를 펼치지 않고 감시 관리", !!jobItem(1).querySelector("details") && !jobItem(1).querySelector("details").open);
     check("조건 및 근거 HTML 실행 차단", !$("monitor-panel").querySelector("img,script") && $("monitor-alert-list").textContent.includes("<script>"));
     check("알림 관찰 시각과 Job 표시", $("monitor-alert-list").textContent.includes("관찰") && $("monitor-alert-list").textContent.includes(uuid(1)));
     const streamRequest = __mock.calls.find(call => call.path.endsWith("/stream"));
@@ -106,6 +112,11 @@ window.fetch = async (raw, options = {}) => {
     check("일시정지 서버 반영", __mock.jobs[0].status === "paused");
     action(uuid(1), "resume").click(); await wait(() => !!action(uuid(1), "pause"));
     check("재개 서버 반영", __mock.jobs[0].status === "active");
+    const beforeCancelledConfirmation = __mock.calls.filter(c => c.options.method === "POST").length;
+    window.confirm = () => false;
+    action(uuid(1), "cancel").click(); await pause();
+    check("취소 확인 거절은 변경 요청 없음", __mock.jobs[0].status === "active" && __mock.calls.filter(c => c.options.method === "POST").length === beforeCancelledConfirmation);
+    window.confirm = () => true;
     __mock.failure = 409; action(uuid(1), "cancel").click();
     await wait(() => $("monitor-error").textContent.includes("409"));
     check("실패한 취소를 성공 표시하지 않음", __mock.jobs[0].status === "active");

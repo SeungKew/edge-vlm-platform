@@ -53,7 +53,7 @@
     const card = $("device-grid").firstElementChild;
     card.click();
     check("device click opens full status and observation", $("detail-dialog").open && $("detail-body").textContent.includes("test-full-version") && $("detail-body").textContent.includes(event(90, "info").payload.text));
-    check("device dialog escapes observation", !$("detail-body").querySelector("img"));
+    check("device dialog escapes observation", !$("detail-body").querySelector("img:not(#photo-image), img[onerror]") && !window.unsafe);
     if ($("detail-dialog").open) $("detail-dialog").close();
     card.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     check("device keyboard detail", $("detail-dialog").open);
@@ -71,7 +71,7 @@
     check("monitor analysis appears without alert", $("device-grid").firstElementChild.textContent.includes("감시 분석") && $("device-grid").firstElementChild.textContent.includes("사람이 보이지 않습니다"));
     $("device-grid").firstElementChild.click();
     check("monitor device detail has full answer and identifiers", $("detail-body").textContent.includes(monitorResult.payload.answer) && $("detail-meta").textContent.includes(monitorResult.job_id) && $("detail-meta").textContent.includes(monitorResult.request_id));
-    check("monitor answer is escaped", !$("detail-body").querySelector("img") && !window.unsafe);
+    check("monitor answer is escaped", !$("detail-body").querySelector("img:not(#photo-image), img[onerror]") && !window.unsafe);
     if ($("detail-dialog").open) $("detail-dialog").close();
     __mock.reports = [{ ...event(91, "info"), received_at: new Date(stamp).toISOString(), payload: { text: "older report" } }];
     await pollTimeline();

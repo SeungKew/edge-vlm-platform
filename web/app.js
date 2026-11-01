@@ -24,6 +24,7 @@ let analysisController = null;
 let agentRun = null;
 let agentConversationId = agentUUID();
 let monitorSession = null;
+let photoView = null;
 
 // Keep the device/auth bar visible below a wrapping critical alarm while scrolling.
 if (typeof ResizeObserver !== "undefined") {
@@ -279,6 +280,7 @@ async function loadDevices(quiet = false) {
     else if (firstOnline) sel.value = firstOnline;
     if (sel.value) sessionStorage.setItem("edge_device", sel.value);
     renderDevices();
+    updatePhotoAvailability();
     if (monitorSession) renderMonitorJobs(monitorSession);
     fail("");
   } catch (e) { if (e.message !== "auth" && !quiet) fail("장치 목록을 불러오지 못했습니다."); }
@@ -380,6 +382,7 @@ function renderStructured(p) {
 }
 
 function openDetail(r) {
+  resetPhotoView();
   const p = r.payload || {};
   $("detail-title").textContent = `${observationSource(r)} · ${r.message_id || r.request_id || "-"}`;
   const bits = [`출처 ${observationSource(r)}`, `수신 ${r.received_at || "-"}`, `단말 ${r.device_timestamp || "-"}`, `장치 ${r.device_id}`];
@@ -429,6 +432,132 @@ function openDeviceDetail(device) {
     section.appendChild(observation);
   }
   body.prepend(section);
+  mountPhotoView(device, section);
+}
+
+/* E-23: explicit photos only. The phone checks its local sharing permission. */
+function clearPhotoImage(view) {
+  clearTimeout(view.expiryTimer);
+  if ($("photo-dialog").open) $("photo-dialog").close();
+  view.image.hidden = true;
+  view.image.removeAttribute("src");
+  if (view.url) URL.revokeObjectURL(view.url);
+  view.url = null;
+}
+function resetPhotoView() {
+  const view = photoView;
+  photoView = null;
+  if (!view) return;
+  view.controller?.abort();
+  clearTimeout(view.timeoutTimer);
+  clearPhotoImage(view);
+}
+$("detail-dialog").addEventListener("close", () => { if (!$("detail-dialog").open) resetPhotoView(); });
+function closePhotoDialog() {
+  if (photoView) clearPhotoImage(photoView);
+  else $("photo-dialog").close();
+}
+$("photo-close-btn").addEventListener("click", closePhotoDialog);
+$("photo-dialog").addEventListener("cancel", event => { event.preventDefault(); closePhotoDialog(); });
+$("photo-dialog").addEventListener("close", () => {
+  if (!$("photo-dialog").open && photoView) clearPhotoImage(photoView);
+});
+$("photo-image").addEventListener("error", () => {
+  const view = photoView;
+  if (!view?.url || !view.image.hasAttribute("src")) return;
+  clearPhotoImage(view); view.status.textContent = "사진을 표시하지 못했습니다. 새 사진을 요청하세요.";
+});
+function updatePhotoAvailability() {
+  const view = photoView;
+  if (!view) return;
+  const device = devicesCache.find(item => item.device_id === view.device.device_id) || view.device;
+  const unavailable = device.connection_state !== "online" ? "장치가 오프라인입니다." :
+    device.photo_supported !== true ? "이 장치는 현장 사진 공유 기능을 지원하지 않습니다." : "";
+  view.button.disabled = view.busy || !!unavailable;
+  view.button.title = unavailable;
+  if (unavailable) {
+    view.controller?.abort();
+    view.key = null;
+    clearPhotoImage(view);
+    view.status.textContent = unavailable;
+  }
+}
+function mountPhotoView(device, parent) {
+  const panel = document.createElement("section"); panel.className = "photo-panel";
+  const button = document.createElement("button"); button.type = "button";
+  button.id = "photo-view-btn"; button.textContent = "현장 사진 보기";
+  const status = document.createElement("p"); status.id = "photo-status"; status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite"); status.textContent = "요청 시 스마트폰에서 공유 허용 여부를 확인합니다.";
+  const image = $("photo-image");
+  panel.append(button, status); parent.appendChild(panel);
+  const view = photoView = { device, button, status, image, url: null, busy: false, key: null,
+    controller: null, expiryTimer: null, timeoutTimer: null, authorization: token() };
+  button.addEventListener("click", () => requestPhoto(view));
+  updatePhotoAvailability();
+}
+function photoWait(signal) {
+  return new Promise((resolve, reject) => {
+    const aborted = () => { clearTimeout(timer); reject(new DOMException("aborted", "AbortError")); };
+    const timer = setTimeout(() => { signal.removeEventListener("abort", aborted); resolve(); }, 1000);
+    if (signal.aborted) aborted();
+    else signal.addEventListener("abort", aborted, { once: true });
+  });
+}
+async function requestPhoto(view) {
+  if (photoView !== view || view.busy || view.button.disabled) return;
+  view.busy = true; view.button.disabled = true;
+  clearPhotoImage(view);
+  view.status.textContent = "스마트폰에 새 현장 사진을 요청하고 있습니다…";
+  const controller = view.controller = new AbortController();
+  const current = () => photoView === view && token() === view.authorization && !controller.signal.aborted;
+  view.timeoutTimer = setTimeout(() => controller.abort(), 65000);
+  view.key ||= agentUUID();
+  const read = async (path, options = {}) => {
+    const response = await api(path, { ...options, headers: { ...authHeaders(), ...options.headers },
+      signal: controller.signal, cache: "no-store", redirect: "error" });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.message || toKo(error.error_code, "현장 사진 요청에 실패했습니다."));
+    }
+    return response;
+  };
+  try {
+    let row = await (await read(`/api/v1/devices/${encodeURIComponent(view.device.device_id)}/photos`, {
+      method: "POST", body: "{}", headers: { "Idempotency-Key": view.key },
+    })).json();
+    if (!current()) return;
+    while (!TERMINAL.has(row.status)) {
+      view.status.textContent = row.status === "accepted" ? "촬영한 사진을 전송하고 있습니다…" : "스마트폰의 응답을 기다리고 있습니다…";
+      await photoWait(controller.signal);
+      row = await (await read(`/api/v1/photos/${encodeURIComponent(row.request_id)}`)).json();
+      if (!current()) return;
+    }
+    view.key = null;
+    if (row.status !== "completed") throw new Error(row.message || toKo(row.error_code, "현장 사진을 가져오지 못했습니다."));
+    if (row.availability !== "available") throw new Error("사진이 만료되었거나 삭제됐습니다. 새 사진을 요청하세요.");
+    // Construct the authenticated content path locally, never follow an arbitrary server URL.
+    const response = await read(`/api/v1/photos/${encodeURIComponent(row.request_id)}/content`);
+    const blob = await response.blob();
+    if (!current()) return;
+    const remaining = Date.parse(row.content_expires_at) - Date.now();
+    if (!(remaining > 0) || blob.type !== "image/jpeg") throw new Error("사진이 만료되었거나 올바르지 않습니다.");
+    view.url = URL.createObjectURL(blob);
+    view.image.src = view.url; view.image.hidden = false;
+    $("photo-dialog").showModal();
+    view.status.textContent = `촬영 ${fmtDT(row.capture_timestamp)} · ${fmtDT(row.content_expires_at)}까지 임시 보존`;
+    view.expiryTimer = setTimeout(() => {
+      if (photoView !== view) return;
+      clearPhotoImage(view); view.status.textContent = "사진이 만료됐습니다. 새 사진을 요청하세요.";
+    }, remaining);
+  } catch (error) {
+    if (photoView === view && token() === view.authorization) {
+      clearPhotoImage(view);
+      view.status.textContent = controller.signal.aborted ? "사진 요청 대기가 중지됐습니다. 다시 시도하세요." : error.message;
+    }
+  } finally {
+    clearTimeout(view.timeoutTimer);
+    if (photoView === view) { view.busy = false; updatePhotoAvailability(); }
+  }
 }
 
 /* query flow (unchanged contract; markdown answer) */
@@ -611,6 +740,9 @@ function renderAgentSources(container, sources) {
       const status = { pending: "요청 전송 · 발송 결과 대기", accepted: "장치 수락 · 발송 결과 대기", sent: "단말 발송 성공 · 수신자 도착/열람 미확인", failed: "발송 실패", expired: "기한 만료 · 미발송", unknown: "발송 결과 미확인 · 자동 재발송 없음" };
       item.textContent = `${source.device_id} · SMS ${status[source.status] || "상태 미확인"} · 요청 ${source.request_id}`;
       if (source.error_code) item.textContent += " · " + source.error_code;
+    } else if (source.tool === "delete_monitor_jobs") {
+      const label = source.operation === "deleted" ? "감시 목록 삭제" : source.operation === "empty" ? "삭제 대상 없음" : "감시 목록 삭제 확인 대기";
+      item.textContent = `${label} · ${source.count}건`;
     } else if (source.tool.endsWith("monitor_job") || source.tool === "list_monitor_jobs" || source.tool === "list_monitor_alerts") {
       item.textContent = source.job_id ? `감시 Job ${source.job_id} · ${source.device_id} · ${source.status} · 만료 ${agentTime(source.expires_at)}` : `감시 조회 ${source.count}건${source.unread_count != null ? ` · 미확인 ${source.unread_count}건` : ""}${source.truncated ? " · 추가 페이지 있음" : ""}`;
     } else { continue; }
@@ -731,18 +863,25 @@ function renderMonitorJobs(session) {
     const ended = Date.parse(job.expires_at) <= Date.now();
     const status = ended && ["active", "paused"].includes(job.status) ? "expired" : job.status;
     const item = monitorText("article", "", "monitor-item monitor-job"); item.dataset.jobId = job.job_id;
-    item.appendChild(monitorText("strong", `${device?.name || job.device_id} · ${device?.connection_state === "online" ? "온라인" : "오프라인"}`));
+    const head = monitorText("div", "", "monitor-job-head");
+    const title = monitorText("strong", `${device?.name || job.device_id} · ${device?.connection_state === "online" ? "온라인" : "오프라인"}`);
+    title.title = title.textContent;
+    const actions = monitorText("div", "", "monitor-actions");
+    if (status === "active") actions.appendChild(monitorButton("일시정지", "pause", job.job_id, session));
+    if (status === "paused") actions.appendChild(monitorButton("재개", "resume", job.job_id, session));
+    if (["active", "paused"].includes(status)) actions.appendChild(monitorButton("감시 취소", "cancel", job.job_id, session));
+    head.append(title, actions); item.appendChild(head);
     item.appendChild(monitorText("p", job.condition_text));
     const state = status === "active" && Date.parse(job.starts_at) > Date.now() ? "시작 대기" : MONITOR_STATUS[status];
     item.appendChild(monitorText("p", `${state || status} · ${job.mode === "event_driven" ? "보고 기반" : `주기 재관찰 · ${job.interval_seconds}초`}`, "muted"));
     item.appendChild(monitorText("p", `시작 ${agentTime(job.starts_at)} · 만료 ${agentTime(job.expires_at)}`, "muted"));
     const next = status !== "active" ? "-" : job.mode === "event_driven" ? "새 보고 수신 시" : job.next_run_at ? agentTime(job.next_run_at) : "확인 중";
-    item.appendChild(monitorText("p", `다음 확인 ${next} · Job ${job.job_id}`, "muted"));
-    const actions = monitorText("div", "", "monitor-actions");
-    if (status === "active") actions.appendChild(monitorButton("일시정지", "pause", job.job_id, session));
-    if (status === "paused") actions.appendChild(monitorButton("재개", "resume", job.job_id, session));
-    if (["active", "paused"].includes(status)) actions.appendChild(monitorButton("취소", "cancel", job.job_id, session));
-    item.appendChild(actions); list.appendChild(item);
+    if (status === "expired" || status === "cancelled") {
+      item.appendChild(monitorText("p", status === "expired" ? "기간이 만료되어 실행이 종료됐습니다." : "취소되어 실행이 종료됐습니다.", "muted"));
+    } else item.appendChild(monitorText("p", `다음 확인 ${next}`, "muted"));
+    const identity = document.createElement("details"); identity.className = "monitor-job-identity";
+    identity.append(monitorText("summary", "Job ID"), monitorText("code", job.job_id));
+    item.appendChild(identity); list.appendChild(item);
   }
   $("monitor-job-empty").hidden = session.jobs.length > 0;
   $("monitor-job-page").textContent = session.jobs.length ? `${session.jobOffset + 1}~${session.jobOffset + session.jobs.length}` : "";
@@ -869,6 +1008,7 @@ $("monitor-alerts-latest").addEventListener("click", () => monitorView(session =
 
 /* auth + boot */
 function showLogin() {
+  resetPhotoView();
   stopMonitor();
   resetAgent();
   resetAnalysis();

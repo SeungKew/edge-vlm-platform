@@ -103,6 +103,8 @@ def required_visual_target(prompt: str, devices: list[dict]) -> str | None:
 
 
 def _source(name: str, result: dict) -> dict:
+    if name == 'delete_monitor_jobs':
+        return {'tool': name, **{key: result[key] for key in ('operation', 'scope', 'count', 'stopped_count')}}
     if name in SMS_TOOL_SCHEMAS:
         return {"tool": name, **result}
     if name in MONITOR_TOOL_SCHEMAS:
@@ -295,7 +297,13 @@ class AgentService:
                         messages[0]["content"] += monitor.context_note()
                         change_tool, change_target = monitor.required_change() or (None, None)
                         change_attempted = False
-                        if change_tool is not None:
+                        if change_tool == 'delete_monitor_jobs':
+                            messages[0]['content'] += (
+                                ' 이번 요청은 감시 목록 삭제입니다. 조회만 하고 끝내지 말고 delete_monitor_jobs를 '
+                                '빈 인자 {}로 호출하세요. 서버가 현재 대화의 삭제 범위와 확인 여부를 검증합니다. '
+                                '미확인 요청은 미리보기만 반환하며 실제 operation과 count로 답하세요.'
+                            )
+                        elif change_tool is not None:
                             messages[0]["content"] += (
                                 f" 이번 변경 대상은 서버가 확인한 단일 Job ID {change_target}입니다. "
                                 f"반드시 {change_tool}을 job_id={change_target}로 실행한 뒤 실제 결과로 답하세요. "

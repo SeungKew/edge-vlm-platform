@@ -151,11 +151,35 @@ CREATE TABLE IF NOT EXISTS sms_results (
   received_at TEXT NOT NULL,
   PRIMARY KEY(device_id, message_id)
 );
+CREATE TABLE IF NOT EXISTS photo_requests (
+  request_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  request_key TEXT NOT NULL,
+  device_id TEXT NOT NULL REFERENCES devices(device_id),
+  command_message_id TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','accepted','completed','failed','timed_out')),
+  error_code TEXT,
+  completed_at TEXT,
+  capture_timestamp TEXT,
+  content_expires_at TEXT,
+  sha256 TEXT,
+  byte_length INTEGER,
+  width INTEGER,
+  height INTEGER,
+  available INTEGER NOT NULL DEFAULT 0 CHECK(available IN (0,1)),
+  upload_error_code TEXT,
+  UNIQUE(owner_id, device_id, request_key)
+);
+CREATE INDEX IF NOT EXISTS photo_requests_device_status ON photo_requests(device_id,status);
 """
 
 # J2 additive migration for existing J1 files; definitions are constant SQL.
 MONITOR_EVALUATOR_COLUMNS = {
+    "photo_requests": {"upload_error_code": "TEXT"},  # E-23 additive diagnostics for existing files.
     "monitor_jobs": {
+        "deleted_at": "TEXT",  # E-24 list removal; retain history and idempotency tombstones.
         "consecutive_matches": "INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_matches >= 0)",
         "condition_latched": "INTEGER NOT NULL DEFAULT 0 CHECK(condition_latched IN (0,1))",
         "last_triggered_at": "TEXT",

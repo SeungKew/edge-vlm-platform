@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 현장눈 지능형 상황분석</title>
 <script src="/static/theme.js?v=20261030-theme1"></script>
-<link rel="stylesheet" href="/static/styles.css?v=20261030-theme1">
+<link rel="stylesheet" href="/static/styles.css?v=20261031-job-actions">
 </head>
 <body>
 <aside id="alarm-banner" hidden>
@@ -83,9 +83,10 @@
     <p class="note">감시 알림은 서버에 저장됩니다. 실시간 표시는 이 웹이 열려 있을 때 제공되며, 다시 열면 미확인 이력을 확인할 수 있습니다. OS 푸시·문자·메일은 제공하지 않습니다.</p>
     <div class="monitor-layout">
       <section class="card" aria-labelledby="monitor-jobs-heading">
-        <div class="monitor-head"><h2 id="monitor-jobs-heading">실행 중 감시</h2>
+        <div class="monitor-head"><h2 id="monitor-jobs-heading">감시 목록</h2>
           <label>상태 <select id="monitor-job-filter"><option value="">전체</option><option value="active">실행 중</option><option value="paused">일시정지</option><option value="expired">만료</option><option value="cancelled">취소</option></select></label>
         </div>
+        <p class="muted monitor-job-help">ID 입력 없이 각 항목의 버튼으로 관리하세요. 만료·취소된 감시는 이미 종료된 상태입니다.</p>
         <div id="monitor-job-list" class="monitor-list"></div>
         <p id="monitor-job-empty" class="muted">표시할 감시가 없습니다.</p>
         <div class="monitor-paging"><button id="monitor-jobs-prev" type="button" disabled>이전</button><span id="monitor-job-page" class="muted"></span><button id="monitor-jobs-next" type="button" disabled>다음</button></div>
@@ -186,6 +187,10 @@
   <p id="detail-meta"></p>
   <div id="detail-body"></div>
 </dialog>
+<dialog id="photo-dialog" aria-label="현장 사진 크게 보기">
+  <button id="photo-close-btn" type="button" aria-label="사진 창 닫기">닫기</button>
+  <img id="photo-image" alt="요청하여 촬영한 현장 사진" hidden>
+</dialog>
 <dialog id="delete-dialog">
   <p>모든 보고·이벤트·질의 이력을 삭제합니다. 되돌릴 수 없습니다.</p>
   <p>확인하려면 “삭제”라고 입력하세요.</p>
@@ -195,6 +200,6 @@
     <button id="delete-confirm-btn" class="danger" type="button" disabled>모두 삭제</button>
   </div>
 </dialog>
-<script src="/static/app.js?v=20261031-device-observations"></script>
+<script src="/static/app.js?v=20261031-job-delete"></script>
 </body>
 </html>

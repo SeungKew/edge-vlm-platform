@@ -25,6 +25,7 @@ from .monitor_periodic import PeriodicMonitor
 from .monitor_alerts import build_alert_router
 from .agent_monitor import AgentRequest
 from .sms import SmsService
+from .photos import PhotoError, PhotoService, build_photo_router, NO_STORE
 from .agent_tools import ToolError
 
 log = logging.getLogger("edge-vlm")
@@ -36,6 +37,7 @@ db: Database | None = None
 manager = ConnectionManager()
 query_service = QueryService(manager)
 sms_service = SmsService(manager)
+photo_service = PhotoService(manager)
 analysis_service = AnalysisService()
 agent_service = AgentService(analysis_service.lock, query_service, sms_service)
 _sweeper_task: asyncio.Task | None = None
@@ -54,6 +56,7 @@ async def _sweeper() -> None:
             assert db is not None
             n = db.sweep_timeouts()
             sms_service.sweep(db)
+            await photo_service.sweep(db)
             if n:
                 log.info("query_timeout_sweep count=%d", n)
         except asyncio.CancelledError:
@@ -73,6 +76,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     for role, digest in config.PROMPT_HASHES.items():
         log.info("prompt_loaded role=%s sha256=%s", role, digest)
     db.reset_for_startup()  # P-15: all offline, unfinished queries failed
+    await photo_service.startup(db)
     MonitorService(db).expire()  # J1: persisted active/paused Jobs that ended while stopped
     _sweeper_task = asyncio.create_task(_sweeper())
     event_monitor = EventMonitor(db, analysis_service.lock)
@@ -98,6 +102,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Edge VLM M1", lifespan=lifespan)
 app.include_router(build_router(get_db))
 app.include_router(build_alert_router(get_db))
+app.include_router(build_photo_router(get_db, photo_service))
+
+
+@app.exception_handler(PhotoError)
+async def photo_error(request: Request, exc: PhotoError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status, headers=NO_STORE,
+                        content={"error_code": exc.code, "message": exc.message})
 
 
 @app.exception_handler(Exception)
@@ -130,7 +141,9 @@ async def list_devices(authorization: str | None = Header(default=None)) -> dict
     store = get_db()
     owner = MonitorService(store).owner(authorization)
     latest = store.latest_device_observations(owner)
-    return {"devices": [{**device, "latest_observation": latest.get(device["device_id"])}
+    return {"devices": [{**device, "latest_observation": latest.get(device["device_id"]),
+                         "photo_supported": await manager.supports(device["device_id"], ws, "photo_v1")
+                         if (ws := await manager.get(device["device_id"])) is not None else False}
                         for device in store.list_devices()]}
 
 
@@ -265,6 +278,7 @@ async def device_ws(websocket: WebSocket, device_id: str):
     old = await manager.register(device_id, websocket)
     if old is not None:
         sms_service.disconnect(store, device_id)
+        await photo_service.disconnect(store, device_id)
         try:
             await old.close(code=1008)  # P-13: single active connection
         except Exception:
@@ -275,6 +289,7 @@ async def device_ws(websocket: WebSocket, device_id: str):
         owned = await manager.unregister(device_id, websocket)
         if owned:
             sms_service.disconnect(store, device_id)
+            await photo_service.disconnect(store, device_id)
             store.set_offline(device_id)
             n = store.fail_device_queries(device_id)
             log.info("disconnect device=%s failed_queries=%d", device_id, n)
@@ -321,7 +336,7 @@ async def device_ws(websocket: WebSocket, device_id: str):
                 pass
             await _fail_pending_offline()
             return
-        extensions = {"sms_v1"} if "sms_v1" in first["payload"].get("capabilities", []) else set()
+        extensions = {"sms_v1", "photo_v1"}.intersection(first["payload"].get("capabilities", []))
         ok = await manager.mark_hello(device_id, websocket)
         if not ok:
             await _fail_pending_offline()
@@ -371,7 +386,7 @@ async def device_ws(websocket: WebSocket, device_id: str):
                         and await manager.is_ready(device_id, websocket)
                         and sms_service.record_error(store, device_id, msg)):
                     continue
-            if mtype in ("hello", "hello_ack", "query", "sms_send", "error"):
+            if mtype in ("hello", "hello_ack", "query", "sms_send", "photo_capture", "error"):
                 # device must not send these post-handshake (query is server->device)
                 await websocket.send_text(
                     json.dumps(protocol.build_error(device_id, "INVALID_PAYLOAD", f"Unexpected type {mtype}", msg["message_id"], msg["request_id"]))
@@ -396,6 +411,15 @@ async def _handle_device_message(device_id: str, ws: WebSocket, msg: dict) -> No
     store = get_db()
     mtype = msg["type"]
     store.touch(device_id)
+    if mtype == "photo_result":
+        try:
+            if not await manager.supports(device_id, ws, "photo_v1"):
+                raise PhotoError(422, "INVALID_PAYLOAD")
+            await photo_service.record(store, ws, msg)
+        except PhotoError:
+            await ws.send_text(json.dumps(protocol.build_error(device_id, "INVALID_PAYLOAD",
+                "사진 결과에 대응하는 유효한 요청이 없습니다.", msg["message_id"], msg["request_id"]), ensure_ascii=False))
+        return  # No photo result ACK: HTTP upload is the completion receipt.
     if mtype == "sms_result":
         try:
             if not await manager.supports(device_id, ws, "sms_v1"):
@@ -422,6 +446,11 @@ async def _handle_device_message(device_id: str, ws: WebSocket, msg: dict) -> No
         # device accepts a query -> pending -> accepted (SS8.1)
         rid = msg["request_id"]
         if isinstance(rid, str):
+            if await manager.supports(device_id, ws, "photo_v1"):
+                try:
+                    await photo_service.record(store, ws, msg)
+                except PhotoError:
+                    pass  # An ACK may instead belong to a legacy query or SMS.
             if await manager.supports(device_id, ws, "sms_v1"):
                 sms_service.record_ack(store, device_id, rid, msg["payload"]["ack_message_id"])
             q = store.get_query(rid)

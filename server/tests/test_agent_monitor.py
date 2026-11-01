@@ -60,9 +60,9 @@ def tools(store: Database, authorization: str, prompt: str = PROMPT, context: Mo
     return MonitorTools(store, authorization, prompt, context or MonitorContext(), turn_id or str(uuid4()))
 
 
-def test_seven_registered_tools_and_service_results(store: Database, authorization: str) -> None:
+def test_registered_tools_and_service_results(store: Database, authorization: str) -> None:
     assert set(MONITOR_TOOL_SCHEMAS) == {"create_monitor_job", "list_monitor_jobs", "get_monitor_job",
-        "pause_monitor_job", "resume_monitor_job", "cancel_monitor_job", "list_monitor_alerts"}
+        "pause_monitor_job", "resume_monitor_job", "cancel_monitor_job", "list_monitor_alerts", "delete_monitor_jobs"}
     service = tools(store, authorization)
     result = service.execute("create_monitor_job", args())
     assert result["job_id"] and result["device"] == "phone001" and result["mode"] == "event_driven"
