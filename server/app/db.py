@@ -175,6 +175,14 @@ CREATE TABLE IF NOT EXISTS photo_requests (
 CREATE INDEX IF NOT EXISTS photo_requests_device_status ON photo_requests(device_id,status);
 """
 
+# E-28: 추가 로그인 계정은 기존 데이터 소유자와 별개다.
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS admin_accounts (
+  username TEXT PRIMARY KEY,
+  password_hash TEXT NOT NULL
+);
+"""
+
 # J2 additive migration for existing J1 files; definitions are constant SQL.
 MONITOR_EVALUATOR_COLUMNS = {
     "photo_requests": {"upload_error_code": "TEXT"},  # E-23 additive diagnostics for existing files.

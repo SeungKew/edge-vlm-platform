@@ -12,7 +12,7 @@ M3(Android)·M4(카메라/로컬 VLM)는 다른 개발자가 이미 구현했으
 | SRV-003 비동기 질의 (P-06~P-10/P-14) | `POST 202` + WS `query` + `GET` 폴링, 0.5s 타임아웃 스위퍼 | `test_P06~P10/P14` |
 | SRV-004 조회 | `GET /api/v1/devices`, `GET /api/v1/reports` | P-01/P-03/P-05에서 함께 검증 |
 | SRV-005 재시작 복구 (P-15) | lifespan 시작 시 offline 초기화 + 미완료 질의 실패 처리 | `test_P15_restart_resets` |
-| SRV-006 관리자 인증 | `POST /api/v1/auth/login` 단일 관리자 토큰 | `test_admin_auth_required` |
+| SRV-006 관리자 인증 | `POST /api/v1/auth/login` 기존 env + 추가 DB 관리자, 동일 권한 | `test_admin_auth_required`, `test_admin_accounts.py` |
 | AND-005~008 (가상) | `simulator/virtual_device.py` + 영속 미확인 큐 (P-11) | `test_simulator.py`, `test_P11` |
 | E-23 요청 현장 사진 (PHOTO-P-01~15) | `photos.py`/`photo_requests`/`photo_v1` WS, raw JPEG PUT·인증 GET, 장치 상세 버튼 | `test_photos.py`, `agent_ui_browser.py --photos`; 실제 Android 인수 별도 |
 
@@ -36,6 +36,29 @@ EDGE_VLM_DB_PATH=./data/edge_vlm.db EDGE_VLM_ADMIN_USERNAME=admin EDGE_VLM_ADMIN
   --device-id phone001 --token <TOKEN> --reports 2 --event
 # 질의 모드: --mode normal|camera-fail|vlm-fail|busy|always-busy|slow|no-ack|no-result|no-hello
 ```
+
+추가 관리자(E-28)는 서버와 같은 DB 및 `EDGE_VLM_ADMIN_USERNAME` 설정으로 등록한다.
+원하는 비밀번호를 터미널의 숨김 입력으로 두 번 지정한다. 명령 인자나 파일에 비밀번호를 쓰지 않는다.
+
+```bash
+# 계정 생성 (operator는 예시 이름, 기존 env 관리자 이름과 중복 불가)
+EDGE_VLM_DB_PATH=./data/edge_vlm.db .venv/bin/python -m server.app.admin_accounts_cli create --username operator
+
+# 추가 계정 비밀번호 재설정
+EDGE_VLM_DB_PATH=./data/edge_vlm.db .venv/bin/python -m server.app.admin_accounts_cli reset-password --username operator
+```
+
+계정명은 대소문자를 구분하는 1~64자(앞뒤 공백·제어문자 금지), 비밀번호는 1~1024자다.
+신규 계정은 SQLite `admin_accounts`에 무작위 16바이트 솔트와 scrypt 해시만 저장한다
+(N=16384, r=8, p=1, 출력32바이트). 비밀번호를 자동 생성·출력하지 않고 운영자가 정해 기존 방식으로 전달한다.
+기존 env 계정은 계속 유효하며 DB 계정과 이름이 충돌하면 env 자격증명만 적용한다.
+모든 계정은 기존 감시·알림·SMS·사진을 같은 범위에서 조회·변경하며 알림 읽음도 공유한다.
+기존 데이터의 `owner_id`는 변경하지 않는다. `EDGE_VLM_ADMIN_USERNAME`은 기존 데이터 범위 기준이므로
+추가 계정을 만들기 위해 이 값을 변경하지 않는다. 인증 해제 스위치의 `local-dev` 동작도 그대로다.
+기존 로그인 화면에 새 계정명·비밀번호를 입력하면 된다. 이번 코드 배포는 서버 재시작이 필요하지만,
+이후 CLI 계정 생성/재설정은 다음 로그인부터 즉시 반영된다. 재설정 전 발급된 토큰은 서버 재시작까지 유효하다.
+계정별 삭제 승인 제한은 추가하지 않으며 기존 토큰·대화·120초 기한·고정 대상 검증은 유지한다.
+별도 계정 관리 웹 화면이나 계정 간 대화 공유 기능은 제공하지 않는다.
 
 자동 생성 장치 토큰은 읽고 입력하기 쉬운 소문자 단어 4개 + 4자리 숫자 3묶음이다.
 형식 예시(실제 토큰 아님): `apple-river-cloud-tiger-4827-1936-8052`.

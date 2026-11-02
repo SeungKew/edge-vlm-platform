@@ -1,4 +1,4 @@
-"""Admin auth (SRV-006 M1 minimum): single admin user -> in-memory bearer tokens."""
+"""SRV-006/E-28: env 및 DB 관리자 로그인, 공통 권한과 메모리 토큰."""
 from __future__ import annotations
 
 import secrets
@@ -6,15 +6,19 @@ import secrets
 from fastapi import Header, HTTPException
 
 from . import config
+from .db import Database
+from .admin_accounts import verify_account
 
 _tokens: set[str] = set()
 
 
-def login(username: str, password: str) -> str:
-    if not (
-        secrets.compare_digest(username, config.ADMIN_USERNAME)
-        and secrets.compare_digest(password, config.ADMIN_PASSWORD)
-    ):
+def login(username: str, password: str, store: Database | None = None) -> str:
+    # env 이름이 충돌하면 DB 비밀번호로 우회할 수 없다.
+    if secrets.compare_digest(username.encode(), config.ADMIN_USERNAME.encode()):
+        valid = secrets.compare_digest(password.encode(), config.ADMIN_PASSWORD.encode())
+    else:
+        valid = store is not None and verify_account(store, username, password)
+    if not valid:
         raise HTTPException(status_code=401, detail={"error_code": "UNAUTHORIZED", "message": "Invalid credentials"})
     tok = secrets.token_urlsafe(32)
     _tokens.add(tok)
@@ -31,7 +35,7 @@ async def require_admin(authorization: str | None = Header(default=None)) -> Non
 
 
 def validate_admin(authorization: str | None) -> None:
-    """Shared REST/internal-tool guard; single admin has access to all devices."""
+    """REST/도구 공통 인증. 모든 관리자 계정은 같은 접근 범위를 사용한다."""
     if not config.REQUIRE_ADMIN_AUTH:
         return
     if not authorization or not authorization.startswith("Bearer "):

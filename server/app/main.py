@@ -132,7 +132,7 @@ async def health():
 
 @app.post("/api/v1/auth/login")
 async def admin_login(body: dict):
-    token = auth.login(str(body.get("username", "")), str(body.get("password", "")))
+    token = auth.login(str(body.get("username", "")), str(body.get("password", "")), get_db())
     return {"token": token}
 
 

@@ -1,5 +1,17 @@
 # 진행 기록
 
+## 2026-11-02 — 동일 권한 관리자 추가 계정 (E-28)
+
+- 사용자 명확화 및 구현 승인에 따라 코드 전에 E-28 설계/영향 시험을 기록했다. 관련 SRV-006, WEB-001/003, NFR-002/007. 기존 env 계정은 유지하고 SQLite admin_accounts에 추가 계정 username + 솔트/scrypt 해시만 저장한다. 새 의존성 없이 표준 라이브러리를 사용했다. 기존 미커밋 변경은 보존했다.
+- admin_accounts.py는 생성/재설정/검증을 제공한다. username은 대소문자 구분 1~64자(앞뒤 공백·제어문자 금지), 비밀번호는 1~1024자다. scrypt N=16384/r=8/p=1, 솔트16바이트/해시32바이트를 사용한다. 중복 계정은 덮어쓰지 않으며 env 계정명 중복 등록은 거부하고 로그인도 env 자격증명을 우선한다. 미등록 계정은 동일 해시 비용을 사용하고 손상된 해시는 인증 실패로 처리한다.
+- admin_accounts_cli.py의 create/reset-password는 getpass 확인 입력을 사용한다. 숨김 입력이 불가능하면 거부하며 원문 비밀번호를 명령 인자/DB/파일/로그/출력에 넣지 않는다. 운영자가 직접 정하도록 선택한 근거와 사용법은 E-28/README에 기록했다. 비밀번호 재설정은 다음 로그인에 반영되지만 기존 메모리 토큰은 서버 재시작까지 유효하다.
+- main의 기존 POST /api/v1/auth/login은 현재 서버 DB를 auth.login에 전달한다. 기존 직접 호출/monkeypatch 테스트를 위해 DB 인자는 선택적이며 env 로그인 경로를 유지한다. 추가 계정은 기존 owner 판정을 그대로 사용하므로 감시/사진의 admin:{기존 ADMIN_USERNAME}, 즉시 SMS의 기존 관리자 이름, 알림 읽음을 공유한다. 기존 owner_id/데이터를 변경하거나 이동하지 않는다. REQUIRE_ADMIN_AUTH=false의 local-dev 의미도 유지한다. 계정별 승인 제약이나 계정 간 대화 공유 기능은 추가하지 않고 기존 토큰·대화·120초·고정 대상 검증을 유지했다.
+- 스키마는 CREATE TABLE IF NOT EXISTS로 테이블만 추가했다. 기존 DB 재개방 후 장치 데이터 보존, 추가 계정의 기존 감시 조회·일시정지/공유 알림 읽음·합성 JPEG 열람·합성 SMS 이력 조회를 회귀로 확인했다. CLI/다른 DB 연결의 생성·재설정이 서버 재시작 없이 반영되고 기존 토큰이 유지되는 것도 검증했다. README/SRV-006에 확장과 운영 절차를 반영했다. 웹 자산은 수정하지 않았다.
+- TDD: 신규 모듈이 없는 ImportError로 신규 시험이 실패하는 것을 먼저 확인했다. 신규15건은 솔트/원문 비저장/재개방, 오인증/미등록/한글, 중복/env 충돌/재설정, 계정명/비밀번호 유효성, 인증 해제, REST 공통 접근, CLI 확인 불일치/숨김 불가, 손상 해시/기존 DB additive 생성/토큰 폐기를 포함한다. 기존 시험 수정·삭제·skip은 없다.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_admin_accounts.py server/tests/test_monitor_jobs.py server/tests/test_monitor_alerts.py server/tests/test_photos.py server/tests/test_sms.py server/tests/test_agent_tools.py -q --tb=short` → **172 passed, 1 warning (12.11s)**. 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **759 passed, 1 warning (38.41s)**, 최종 전체 실행1회. 경고는 기존 Starlette/httpx deprecation이다. 첫 sandbox 내 신규 검사는 TestClient에서 정지해 중단했고 승인된 sandbox 밖에서 임시 DB/모의 서비스/합성 WS·JPEG/가상 SMS 원장만 사용해 완료했다. git diff --check 통과. 결과 기록만 갱신한 뒤 테스트는 반복하지 않는다.
+- 적용: 이번 코드 배포에는 서버 재시작이 필요하다. 서버와 동일 DB/EDGE_VLM_ADMIN_USERNAME 설정으로 `.venv/bin/python -m server.app.admin_accounts_cli create --username operator`를 실행하고 숨김 비밀번호를 입력한다(운영 실행은 사용자가 수행). 기존 관리자 이름은 데이터 범위 기준이므로 추가 계정 이름으로 바꾸지 않는다. 운영 계정을 이번 작업에서 생성하지 않았다.
+- **NOT RUN:** 운영 DB/실제 서버 재시작·배포, 실제 터미널 수동 입력 및 브라우저 로그인, 실제 Qwen/Android/SIM/SMS·외부 HTTPS/WSS/M5. node --check/브라우저 UI 검사는 이번 웹 자산 변경이 없어 NOT RUN. TestClient/CLI 입력 모의 검증과 실제 운영 인수를 구분한다.
+
 ## 2026-11-01 — 알람 해제·상단 배너 확인 상태 새로고침 유지
 
 - 사용자 신고: 알람 현황에서 ✕/모두 해제로 지우거나 상단 [확인]으로 배너를 닫아도 새로고침하면 같은 알람/배너가 다시 나타난다. 원인은 첫 로드 때 최근 50개 보고를 다시 훑어 warning/critical 이벤트를 무조건 `addAlert`/`raiseAlarm`하고, 해제 상태를 저장하지 않은 것이다.
