@@ -395,3 +395,30 @@ def test_scheduler_start_failure_cleans_other_lifespan_tasks(tmp_path: Path,
     assert main.event_monitor.task is None
     assert main._sweeper_task.done()
     main.db.conn.close()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_routine_logs_hidden_but_warnings_retained(ctx: dict, caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+    from apscheduler.events import EVENT_JOB_EXECUTED
+    from apscheduler.executors.base import run_coroutine_job
+
+    logger = logging.getLogger('apscheduler.executors.default')
+    with caplog.at_level(logging.INFO):
+        previous = logger.level
+        logger.setLevel(logging.INFO)
+        runner = ctx['runner']
+        try:
+            runner.start()
+            scheduled = runner.scheduler.get_job('monitor-periodic-dispatch')
+            events = await run_coroutine_job(scheduled, 'default', [datetime.now(timezone.utc)], logger.name)
+            assert events[0].code == EVENT_JOB_EXECUTED
+            assert not any(record.name == logger.name and record.levelno == logging.INFO for record in caplog.records)
+            logger.warning('synthetic_scheduler_warning')
+            logger.error('synthetic_scheduler_error')
+            logging.getLogger('edge-vlm.monitor').info('synthetic_application_info')
+            assert {record.getMessage() for record in caplog.records} >= {
+                'synthetic_scheduler_warning', 'synthetic_scheduler_error', 'synthetic_application_info'}
+        finally:
+            await runner.stop()
+            logger.setLevel(previous)

@@ -181,6 +181,13 @@ CREATE TABLE IF NOT EXISTS admin_accounts (
   username TEXT PRIMARY KEY,
   password_hash TEXT NOT NULL
 );
+-- E-33: 원본 보관 정리와 독립적인 공통 확인 표식이다.
+CREATE TABLE IF NOT EXISTS event_alarm_acknowledgements (
+  device_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  acknowledged_at TEXT NOT NULL,
+  PRIMARY KEY(device_id, message_id)
+);
 """
 
 # J2 additive migration for existing J1 files; definitions are constant SQL.
@@ -492,6 +499,74 @@ class Database:
                 (now, now),
             )
         return cur.rowcount
+
+    def _event_alarms_locked(self) -> dict:
+        where = (" FROM messages m LEFT JOIN event_alarm_acknowledgements a"
+                 " ON a.device_id=m.device_id AND a.message_id=m.message_id"
+                 " WHERE m.type='event' AND json_extract(m.payload_json,'$.severity') IN ('warning','critical')"
+                 " AND a.message_id IS NULL")
+
+        def public(row: sqlite3.Row) -> dict:
+            result = dict(row)
+            result['payload'] = json.loads(result.pop('payload_json'))
+            return result
+
+        alarms = [public(row) for row in self.conn.execute('SELECT m.*' + where + ' ORDER BY m.id DESC LIMIT 50')]
+        critical = self.conn.execute('SELECT m.*' + where + " AND json_extract(m.payload_json,'$.severity')='critical' ORDER BY m.id DESC LIMIT 1").fetchone()
+        return {'alarms': alarms, 'critical': public(critical) if critical else None,
+                'total': self.conn.execute('SELECT COUNT(*)' + where).fetchone()[0],
+                'latest_id': self.conn.execute('SELECT COALESCE(MAX(id),0) FROM messages').fetchone()[0]}
+
+    def list_event_alarms(self) -> dict:
+        with _lock:
+            return self._event_alarms_locked()
+
+    def acknowledge_event_alarms(self, events: list[tuple[str, str]], *, all_events: bool = False) -> dict:
+        """확인 COMMIT 후에만 공유 결과를 반환하며 원본은 보존한다."""
+        with _lock, self.conn:
+            now = utcnow_iso()
+            if all_events:
+                count = self.conn.execute(
+                    "INSERT INTO event_alarm_acknowledgements(device_id,message_id,acknowledged_at)"
+                    " SELECT device_id,message_id,? FROM messages WHERE type='event'"
+                    " AND json_extract(payload_json,'$.severity') IN ('warning','critical')"
+                    " ON CONFLICT(device_id,message_id) DO NOTHING", (now,)).rowcount
+            else:
+                registered = {row[0] for row in self.conn.execute('SELECT device_id FROM devices')}
+                if any(device_id not in registered for device_id, _ in events):
+                    raise ValueError('등록되지 않은 장치입니다.')
+                count = 0
+                for device_id, mid in set(events):
+                    count += self.conn.execute(
+                        'INSERT INTO event_alarm_acknowledgements(device_id,message_id,acknowledged_at) VALUES (?,?,?)'
+                        ' ON CONFLICT(device_id,message_id) DO NOTHING', (device_id, mid, now)).rowcount
+            result = {**self._event_alarms_locked(), 'acknowledged_count': count}
+        return result
+
+    def _cleanup_counts(self, cutoff: str, max_id: int) -> dict:
+        row = self.conn.execute(
+            "SELECT COALESCE(SUM(type='report'),0) AS reports, COALESCE(SUM(type='event'),0) AS events"
+            " FROM messages WHERE type IN ('report','event') AND id<=?"
+            " AND julianday(received_at)<julianday(?)", (max_id, cutoff)).fetchone()
+        total = self.conn.execute("SELECT COUNT(*) FROM messages WHERE type IN ('report','event')").fetchone()[0]
+        return {'reports': row['reports'], 'events': row['events'], 'total': total}
+
+    def preview_message_cleanup(self, cutoff: str) -> dict:
+        """E-32: 미리보기 시점의 ID 상한과 수신 시각 경계를 고정한다."""
+        with _lock:
+            max_id = self.conn.execute('SELECT COALESCE(MAX(id),0) FROM messages').fetchone()[0]
+            return {'max_id': max_id, **self._cleanup_counts(cutoff, max_id)}
+
+    def cleanup_old_messages(self, cutoff: str, max_id: int) -> dict:
+        """질의/감시/SMS 원장을 건드리지 않고 고정된 이전 보고·이벤트만 정리한다."""
+        with _lock, self.conn:
+            counts = self._cleanup_counts(cutoff, max_id)
+            deleted = self.conn.execute(
+                "DELETE FROM messages WHERE type IN ('report','event') AND id<=?"
+                " AND julianday(received_at)<julianday(?)", (max_id, cutoff)).rowcount
+            remaining = self.conn.execute("SELECT COUNT(*) FROM messages WHERE type IN ('report','event')").fetchone()[0]
+        return {'deleted_reports': counts['reports'], 'deleted_events': counts['events'],
+                'deleted_messages': deleted, 'remaining_messages': remaining}
 
     def wipe_history(self) -> tuple[int, int]:
         """E-02: delete messages(history) + queries; devices/tokens preserved."""

@@ -457,3 +457,5 @@ next_run_at=null, evaluation_generation 증가로 실행과 늦은 판정 적용
 preview는 삭제 완료가 아니다. 실제 deleted 결과만 영수증으로 표시하고 웹 감시 목록을 갱신한다.
 이 기능 배포에는 서버/프롬프트 재시작과 웹 새로고침이 필요하다. 실제 운영 목록 삭제는 사용자가
 화면에서 대상과 건수를 확인한 뒤 실행하며 개발 검증은 임시DB/모의LLM으로 수행했다.
+
+- E-17 운영: dispatcher tick은0.5초마다 실행 대상만 확인하며 실제 단말 질의 간격은 Job 설정을 따른다. 반복 실행 시작/완료 INFO는 숨기고 APScheduler WARNING/ERROR와 서버 장치·질의 로그는 유지한다.

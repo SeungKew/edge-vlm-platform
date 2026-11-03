@@ -98,12 +98,12 @@ def test_ui_dashboard_js_contract():
     assert "raiseAlarm" in js and 'severity === "critical"' in js  # critical banner trigger
     # v0.2.1: absolute time + persistent alert panel
     assert "function fmtDT" in js  # MM-DD HH:mm:ss absolute clock
-    assert 'localStorage.getItem("edge_alerts")' in js  # alert persistence store
+    assert '"/api/v1/event-alarms"' in js and '"/api/v1/event-alarms/acknowledge"' in js
+    assert 'localStorage.setItem("edge_alerts"' not in js  # 서버가 확인 상태의 기준이다.
     assert 'loadKeySet("edge_alert_dismissed")' in js  # dismissed rows stay dismissed
     assert 'loadKeySet("edge_alarm_banner_dismissed")' in js  # banner acknowledgement survives refresh
-    assert "dismissedAlerts.has(key)" in js and "dismissedBanners.has(key)" in js
-    assert 'rep.payload.severity === "warning"' in js  # warnings enter the panel
-    assert "isNew" in js and "firstLoad" in js  # restored alerts must not beep
+    assert "applyEventAlarmFeed" in js and "data.alarms" in js
+    assert "isNew" in js and "session.hydrated" in js  # 복원 알람은 소리를 내지 않는다.
     assert "function dismissAlert" in js and '"alert-clear"' in js  # per-row + clear all
     assert "function updateClock" in js and ".slice(0, -3)" in js  # topbar clock (minute precision)
 

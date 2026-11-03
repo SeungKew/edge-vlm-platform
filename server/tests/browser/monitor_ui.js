@@ -23,9 +23,42 @@ const makeAlert = n => ({ alert_id: uuid(n, "10000000"), job_id: uuid(1), device
 window.__mock = { jobs: [makeJob(1), makeJob(2, "paused"), makeJob(3, "expired")], alerts: [makeAlert(1), makeAlert(2)],
   streams: [], calls: [], deny: false, failure: 0, deferAlerts: false, pending: null };
 const jsonResponse = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+// 서버 확인 원장은 브라우저 저장소와 분리된 합성 상태다.
+function mockEventRecords() {
+  return [...new Map([...(__mock.eventAlarms || []), ...(__mock.reports || [])]
+    .filter(row => row.type === "event" && ["warning", "critical"].includes(row.payload?.severity))
+    .map(row => [alarmKey(row), row])).values()];
+}
+function mockEventFeed() {
+  const acknowledged = (__mock.eventAcknowledged ||= new Set());
+  const records = mockEventRecords();
+  __mock.eventLatest = Math.max(__mock.eventLatest || 0, ...records.map(row => row.id), 0);
+  const pending = records.filter(row => !acknowledged.has(alarmKey(row))).sort((a, b) => b.id - a.id);
+  return { alarms: pending.slice(0, 50), total: pending.length,
+    critical: pending.find(row => row.payload.severity === "critical") || null, latest_id: __mock.eventLatest };
+}
+function mockAcknowledgeEvent(body) {
+  const keys = body.all ? mockEventRecords().map(alarmKey) : body.events.map(alarmKey);
+  const acknowledged = (__mock.eventAcknowledged ||= new Set());
+  let count = 0;
+  for (const key of keys) { if (!acknowledged.has(key)) count++; acknowledged.add(key); }
+  return { ...mockEventFeed(), acknowledged_count: count };
+}
 window.fetch = async (raw, options = {}) => {
   const path = String(raw), url = new URL(path, "https://synthetic.test");
   __mock.calls.push({ path, options });
+  if (path === "/api/v1/event-alarms") {
+    const snapshot = mockEventFeed();
+    if (__mock.eventAlarmDefer) return new Promise(resolve => { __mock.eventAlarmPending = { options, resolve: () => resolve(jsonResponse(snapshot)), rejectAuth: () => resolve(new Response("", {status:403})) }; });
+    return jsonResponse(snapshot);
+  }
+  if (path === "/api/v1/event-alarms/acknowledge") {
+    const body = JSON.parse(options.body);
+    (__mock.eventAckCalls ||= []).push({body, options});
+    if (__mock.eventAckFail) return new Response("{}", { status: 503 });
+    if (__mock.eventAckDefer) return new Promise(resolve => { __mock.eventAckPending = {options, resolve: () => resolve(jsonResponse(mockAcknowledgeEvent(body))) }; });
+    return jsonResponse(mockAcknowledgeEvent(body));
+  }
   if (url.pathname === "/api/v1/devices") return jsonResponse({ devices: [
     { device_id: "phone001", name: "1번 현장", connection_state: "online", last_seen_at: new Date().toISOString(), status: null },
     { device_id: "phone002", name: "2번 현장", connection_state: "offline", status: null }] });

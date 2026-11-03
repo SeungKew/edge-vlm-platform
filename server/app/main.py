@@ -9,7 +9,7 @@ import uuid
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
-from fastapi import Depends, FastAPI, Header, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -27,6 +27,8 @@ from .agent_monitor import AgentRequest
 from .sms import SmsService
 from .photos import PhotoError, PhotoService, build_photo_router, NO_STORE
 from .agent_tools import ToolError
+from .history_cleanup import CleanupConfirmation, HistoryCleanup
+from .event_alarms import build_event_alarm_router
 
 log = logging.getLogger("edge-vlm")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -38,6 +40,7 @@ manager = ConnectionManager()
 query_service = QueryService(manager)
 sms_service = SmsService(manager)
 photo_service = PhotoService(manager)
+history_cleanup_service = HistoryCleanup()
 analysis_service = AnalysisService()
 agent_service = AgentService(analysis_service.lock, query_service, sms_service)
 _sweeper_task: asyncio.Task | None = None
@@ -103,6 +106,7 @@ app = FastAPI(title="Edge VLM M1", lifespan=lifespan)
 app.include_router(build_router(get_db))
 app.include_router(build_alert_router(get_db))
 app.include_router(build_photo_router(get_db, photo_service))
+app.include_router(build_event_alarm_router(get_db))
 
 
 @app.exception_handler(PhotoError)
@@ -178,6 +182,19 @@ async def wipe_messages():
     m, q = get_db().wipe_history()  # E-02; devices/tokens preserved
     log.info("history wiped messages=%d queries=%d", m, q)
     return {"deleted_messages": m, "deleted_queries": q}
+
+
+@app.get('/api/v1/messages/cleanup-preview', dependencies=[Depends(auth.require_admin)])
+async def preview_history_cleanup(keep_days: int = Query(default=5, ge=1, le=3650),
+                                  authorization: str | None = Header(default=None)) -> JSONResponse:
+    return JSONResponse(history_cleanup_service.preview(get_db(), keep_days, authorization), headers=NO_STORE)
+
+
+@app.post('/api/v1/messages/cleanup', dependencies=[Depends(auth.require_admin)])
+async def cleanup_history(body: CleanupConfirmation, authorization: str | None = Header(default=None)) -> JSONResponse:
+    result = history_cleanup_service.confirm(get_db(), str(body.preview_id), authorization)
+    log.info('history cleanup messages=%d', result['deleted_messages'])
+    return JSONResponse(result, headers=NO_STORE)
 
 
 @app.post("/api/v1/devices/{device_id}/queries", status_code=202, dependencies=[Depends(auth.require_admin)])

@@ -414,3 +414,27 @@ def test_fastapi_restart_recovers_without_new_report(tmp_path: Path, monkeypatch
         assert len(await_alerts({"main": main})) == 1
         assert main.db.conn.execute("SELECT status FROM monitor_observations").fetchone()[0] == "done"
     main.db.conn.close()
+
+
+@pytest.mark.asyncio
+async def test_retention_cleanup_during_evaluation_blocks_alert(ctx: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    item = job(ctx)
+    report(ctx)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(self: ConditionEvaluator, condition: str, obs: object) -> Decision:
+        started.set()
+        await release.wait()
+        return Decision(match='true', evidence='작업자', reason='synthetic')
+
+    monkeypatch.setattr(ConditionEvaluator, 'judge', delayed)
+    task = asyncio.create_task(EventMonitor(ctx['store'], ctx['lock']).process_batch())
+    await asyncio.wait_for(started.wait(), 1)
+    cutoff = (ctx['clock'][0] + timedelta(seconds=1)).isoformat()
+    plan = ctx['store'].preview_message_cleanup(cutoff)
+    assert ctx['store'].cleanup_old_messages(cutoff, plan['max_id'])['deleted_messages'] == 1
+    release.set()
+    await task
+    assert not rows(ctx, 'monitor_alerts') and not rows(ctx, 'monitor_runs')
+    assert rows(ctx, 'monitor_observations')[0]['status'] == 'skipped'
+    assert ctx['jobs'].get(item['job_id'], None)['status'] == 'active'

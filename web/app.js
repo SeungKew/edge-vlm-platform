@@ -17,6 +17,8 @@ const ERR_KO = {
 // state
 let pollTimer = null, activeRequest = null, dashTimer = null;
 let maxSeenId = null, oldestLoadedId = null; // timeline cursors (top-incremental / bottom-older)
+let timelineGeneration = 0;
+let historyCleanupRun = null;
 let devicesCache = [], latestByDev = new Map();
 let soundOn = localStorage.getItem("edge_sound") !== "off";
 let audioCtx = null;
@@ -110,76 +112,145 @@ function beep(n = 3) {
   } catch (e) { /* audio unavailable */ }
 }
 function alarmKey(rep) { return `${rep.device_id}/${rep.message_id}`; }
-function loadAlerts() { try { return JSON.parse(localStorage.getItem("edge_alerts")) || []; } catch (e) { return []; } }
-function saveAlerts() {
-  try { localStorage.setItem("edge_alerts", JSON.stringify(activeAlerts.slice(0, 50))); } catch (e) { /* storage full */ }
-}
 function loadKeySet(key) {
-  try { return new Set(JSON.parse(localStorage.getItem(key)) || []); } catch (e) { return new Set(); }
+  try { return new Set(JSON.parse(localStorage.getItem(key)) || []); } catch (error) { return new Set(); }
 }
-function saveKeySet(key, values) {
-  const kept = [...values].slice(-500);
-  try { localStorage.setItem(key, JSON.stringify(kept)); } catch (e) { /* storage full */ }
-  return new Set(kept);
-}
-function rememberDismissed(values, storageKey, keys) {
-  for (const key of keys) { values.delete(key); values.add(key); }
-  return saveKeySet(storageKey, values);
-}
-let activeAlerts = loadAlerts();
-let dismissedAlerts = loadKeySet("edge_alert_dismissed");
-let dismissedBanners = loadKeySet("edge_alarm_banner_dismissed");
+let activeAlerts = [];
 let currentAlarmKey = null;
-function raiseAlarm(rep, isNew = true) {
-  const key = alarmKey(rep);
-  if (dismissedBanners.has(key)) return;
-  currentAlarmKey = key;
-  $("alarm-text").textContent =
-    `[CRITICAL] ${rep.device_id} · ${rep.payload.event_code}: ${rep.payload.text || ""}`;
+let alarmTotal = 0;
+let eventAlarmSession = null;
+function raiseAlarm(rep, isNew = false) {
+  currentAlarmKey = alarmKey(rep);
+  $("alarm-text").textContent = `[CRITICAL] ${rep.device_id} · ${rep.payload.event_code}: ${rep.payload.text || ""}`;
   $("alarm-banner").hidden = false;
   if (isNew) beep(3);
 }
-function dismissAlarmBanner() {
-  if (currentAlarmKey) {
-    dismissedBanners = rememberDismissed(dismissedBanners, "edge_alarm_banner_dismissed", [currentAlarmKey]);
-  }
-  $("alarm-banner").hidden = true;
-}
-function addAlert(rep, isNew) {
+function addAlert(rep, isNew = false, render = true) {
   const key = alarmKey(rep);
-  if (dismissedAlerts.has(key)) return;
-  if (activeAlerts.some((a) => a._key === key)) return;
-  activeAlerts.unshift({ _key: key, device_id: rep.device_id, message_id: rep.message_id,
+  if (activeAlerts.some(item => item._key === key)) return;
+  activeAlerts.push({ _key: key, device_id: rep.device_id, message_id: rep.message_id,
     event_code: rep.payload.event_code || "-", severity: rep.payload.severity || "warning",
     text: rep.payload.text || "", received_at: rep.received_at });
-  activeAlerts.sort((a, b) => Date.parse(b.received_at || 0) - Date.parse(a.received_at || 0));
-  saveAlerts();
-  renderAlertPanel();
+  if (render) renderAlertPanel();
   if (isNew) beep(rep.payload.severity === "critical" ? 3 : 1);
 }
-function dismissAlert(key) {
-  dismissedAlerts = rememberDismissed(dismissedAlerts, "edge_alert_dismissed", [key]);
-  activeAlerts = activeAlerts.filter((a) => a._key !== key);
-  saveAlerts(); renderAlertPanel();
-  if (currentAlarmKey === key) {
-    dismissedBanners = rememberDismissed(dismissedBanners, "edge_alarm_banner_dismissed", [key]);
-    $("alarm-banner").hidden = true;
-  }
-}
-function clearAlerts() {
-  const keys = activeAlerts.map((a) => a._key);
-  if (keys.length) dismissedAlerts = rememberDismissed(dismissedAlerts, "edge_alert_dismissed", keys);
+function applyEventAlarmFeed(session, data, notify) {
+  const fresh = [...data.alarms, ...(data.critical ? [data.critical] : [])].filter(item => item.id > session.latestId);
   activeAlerts = [];
-  saveAlerts(); renderAlertPanel();
-  const bannerKeys = [...new Set(currentAlarmKey ? [...keys, currentAlarmKey] : keys)];
-  if (bannerKeys.length) {
-    dismissedBanners = rememberDismissed(dismissedBanners, "edge_alarm_banner_dismissed", bannerKeys);
-  }
-  $("alarm-banner").hidden = true;
+  for (const item of data.alarms) addAlert(item, false, false);
+  alarmTotal = data.total;
+  currentAlarmKey = null; $("alarm-banner").hidden = true;
+  if (data.critical) raiseAlarm(data.critical);
+  renderAlertPanel();
+  $("alert-empty").textContent = "현재 활성 알람이 없습니다";
+  if (notify && fresh.length) beep(fresh.some(item => item.payload.severity === "critical") ? 3 : 1);
+  session.latestId = Math.max(session.latestId, data.latest_id);
+  session.hydrated = true;
 }
+async function eventAlarmFetch(session, path, options = {}) {
+  const response = await fetch(path, { ...options, signal: session.controller.signal,
+    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${session.token}` } });
+  // 이전 로그인 응답의 401/403이 새 로그인을 해제하지 못하게 한다.
+  if (session !== eventAlarmSession || token() !== session.token) throw new DOMException("종료된 로그인 요청", "AbortError");
+  if (response.status === 401 || response.status === 403) { showLogin(); throw new Error("auth"); }
+  return response;
+}
+async function migrateEventAlarmKeys(session) {
+  if (session.migrated) return;
+  const keys = [...new Set([...loadKeySet("edge_alert_dismissed"), ...loadKeySet("edge_alarm_banner_dismissed")])].slice(-1000);
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const events = keys.map(key => typeof key === "string" ? key.split("/") : []).filter(parts =>
+    parts.length === 2 && /^[A-Za-z0-9_-]{1,64}$/.test(parts[0]) && uuid.test(parts[1]));
+  if (events.length) {
+    const inventoryResponse = await eventAlarmFetch(session, "/api/v1/devices", { headers: authHeaders(), signal: session.controller.signal });
+    if (!inventoryResponse.ok) throw new Error("이전 알람 확인 상태를 이관하지 못했습니다.");
+    const inventory = await inventoryResponse.json();
+    const registered = new Set(inventory.devices.map(device => device.device_id));
+    const valid = events.filter(parts => registered.has(parts[0])).map(parts => ({ device_id: parts[0], message_id: parts[1] }));
+    if (eventAlarmSession !== session || token() !== session.token) return;
+    if (valid.length) {
+      const response = await eventAlarmFetch(session, "/api/v1/event-alarms/acknowledge", { method: "POST", headers: authHeaders(),
+        signal: session.controller.signal, body: JSON.stringify({ events: valid }) });
+      if (!response.ok) throw new Error("이전 알람 확인 상태를 이관하지 못했습니다.");
+    }
+  }
+  if (eventAlarmSession !== session || token() !== session.token) return;
+  for (const key of ["edge_alerts", "edge_alert_dismissed", "edge_alarm_banner_dismissed"]) localStorage.removeItem(key);
+  session.migrated = true;
+}
+async function refreshEventAlarms(session = eventAlarmSession) {
+  if (!session || session !== eventAlarmSession || session.acknowledging) return;
+  if (session.refreshing) { session.again = true; return; }
+  session.refreshing = true;
+  const version = session.version;
+  let migrationError = "";
+  try {
+    try { await migrateEventAlarmKeys(session); } catch (error) { migrationError = "이전 알람 확인 상태 이관에 실패했습니다. 다시 연결되면 재시도합니다."; }
+    if (session !== eventAlarmSession || token() !== session.token) return;
+    const response = await eventAlarmFetch(session, "/api/v1/event-alarms", { headers: authHeaders(), signal: session.controller.signal });
+    if (!response.ok) throw new Error("알람 상태를 불러오지 못했습니다.");
+    const data = await response.json();
+    if (session !== eventAlarmSession || token() !== session.token || version !== session.version || session.acknowledging) return;
+    applyEventAlarmFeed(session, data, session.hydrated);
+    $("event-alarm-error").textContent = migrationError;
+  } catch (error) {
+    if (session !== eventAlarmSession || error.name === "AbortError") return;
+    $("event-alarm-error").textContent = "알람 상태를 불러오지 못했습니다. 기존 알람은 유지됩니다.";
+    if (!session.hydrated) $("alert-empty").textContent = "알람 상태를 확인하지 못했습니다.";
+  } finally {
+    session.refreshing = false;
+    if (session === eventAlarmSession && session.again) { session.again = false; refreshEventAlarms(session); }
+  }
+}
+function stopEventAlarms() {
+  const session = eventAlarmSession; eventAlarmSession = null;
+  if (session) session.controller.abort();
+  activeAlerts = []; alarmTotal = 0; currentAlarmKey = null;
+  $("alarm-banner").hidden = true; $("event-alarm-error").textContent = "";
+  renderAlertPanel();
+}
+function startEventAlarms() {
+  stopEventAlarms();
+  const session = { token: token(), controller: new AbortController(), version: 0, latestId: 0,
+    hydrated: false, migrated: false, refreshing: false, again: false, acknowledging: false };
+  eventAlarmSession = session;
+  $("alert-empty").textContent = "알람 상태를 확인하고 있습니다…";
+  refreshEventAlarms(session);
+}
+function invalidateEventAlarms() {
+  if (eventAlarmSession) { eventAlarmSession.version++; refreshEventAlarms(); }
+}
+async function acknowledgeEventAlarms(body) {
+  const session = eventAlarmSession;
+  if (!session || session.acknowledging) return;
+  session.acknowledging = true; session.version++;
+  renderAlertPanel(); $("event-alarm-error").textContent = "";
+  try {
+    const response = await eventAlarmFetch(session, "/api/v1/event-alarms/acknowledge", { method: "POST", headers: authHeaders(),
+      signal: session.controller.signal, body: JSON.stringify(body) });
+    if (!response.ok) throw new Error("알람 확인을 저장하지 못했습니다.");
+    const data = await response.json();
+    if (session !== eventAlarmSession || token() !== session.token) return;
+    session.version++;
+    applyEventAlarmFeed(session, data, session.hydrated);
+  } catch (error) {
+    if (session === eventAlarmSession && error.name !== "AbortError") $("event-alarm-error").textContent = "알람 확인을 저장하지 못했습니다. 알람을 유지합니다. 다시 시도해 주세요.";
+  } finally {
+    session.acknowledging = false;
+    if (session === eventAlarmSession) renderAlertPanel();
+  }
+}
+async function dismissAlert(key) {
+  const [device_id, message_id] = key.split("/");
+  return acknowledgeEventAlarms({ events: [{ device_id, message_id }] });
+}
+async function dismissAlarmBanner() {
+  if (currentAlarmKey) return dismissAlert(currentAlarmKey);
+}
+async function clearAlerts() { return acknowledgeEventAlarms({ all: true }); }
 function renderAlertPanel() {
   const ls = $("alert-list");
-  $("alert-panel").dataset.severity = activeAlerts.some(a => a.severity === "critical") ? "critical"
+  $("alert-panel").dataset.severity = (currentAlarmKey || activeAlerts.some(a => a.severity === "critical")) ? "critical"
     : activeAlerts.some(a => a.severity === "warning") ? "warning" : "neutral";
   ls.innerHTML = "";
   for (const a of activeAlerts) {
@@ -197,13 +268,16 @@ function renderAlertPanel() {
     summary.appendChild(preview);
     body.append(summary, full);
     const x = document.createElement("button"); x.className = "xbtn"; x.type = "button"; x.textContent = "✕";
-    x.title = "이 알람 해제";
+    x.title = "모든 브라우저에서 이 알람 확인";
+    x.disabled = !!eventAlarmSession?.acknowledging;
     x.addEventListener("click", () => dismissAlert(a._key));
     row.append(head, body, x);
     ls.appendChild(row);
   }
   $("alert-empty").hidden = activeAlerts.length > 0;
-  const n = activeAlerts.length;
+  const n = alarmTotal;
+  $("alarm-dismiss").disabled = !!eventAlarmSession?.acknowledging;
+  $("alert-clear").disabled = !!eventAlarmSession?.acknowledging;
   $("alarm-btn").hidden = n === 0;
   $("alarm-btn").textContent = `🔔 ${n}`;
 }
@@ -299,10 +373,11 @@ function reportText(r) {
 
 async function loadDevices(quiet = false) {
   const sessionToken = token();
+  const generation = timelineGeneration;
   try {
     const r = await api("/api/v1/devices", { headers: authHeaders() });
     const data = await r.json();
-    if (token() !== sessionToken) return;
+    if (token() !== sessionToken || generation !== timelineGeneration) return;
     devicesCache = data.devices;
     const sel = $("device-select");
     const prev = sessionStorage.getItem("edge_device") || sel.value;
@@ -348,25 +423,19 @@ function makeRow(rep) {
 
 async function pollTimeline() {
   const sessionToken = token();
+  const generation = timelineGeneration;
   try {
     const r = await api(`/api/v1/reports?limit=${PAGE_SIZE}`, { headers: authHeaders() });
     const rows = (await r.json()).reports;
-    if (token() !== sessionToken) return;
+    if (token() !== sessionToken || generation !== timelineGeneration) return;
     const tb = $("report-rows");
-    const firstLoad = maxSeenId == null; // hydration: restored alerts must not beep
+    const firstLoad = maxSeenId == null; // 타임라인 최초 조회에는 전체 묶음을 표시한다.
     const fresh = firstLoad ? rows : rows.filter((x) => x.id > maxSeenId);
-    let newestCritical = null;
     // API rows are newest first; prepend oldest first to preserve that order.
     for (const rep of [...fresh].reverse()) {
       tb.insertBefore(makeRow(rep), tb.firstChild);
       rememberLatest(rep);
-      if (rep.type === "event" && (rep.payload.severity === "warning" || rep.payload.severity === "critical")) {
-        addAlert(rep, !firstLoad); // enter panel (persist until dismissed); beep only live arrival
-        if (rep.payload.severity === "critical") newestCritical = rep;
-      }
     }
-    // Show only the newest critical from this batch; dismissed banners stay dismissed.
-    if (newestCritical) raiseAlarm(newestCritical, !firstLoad);
     if (rows.length) {
       maxSeenId = Math.max(maxSeenId == null ? 0 : maxSeenId, ...rows.map((x) => x.id));
       oldestLoadedId = Math.min(oldestLoadedId ?? Infinity, ...rows.map((x) => x.id));
@@ -379,9 +448,11 @@ async function pollTimeline() {
 
 async function loadOlder() {
   if (oldestLoadedId == null) return;
+  const sessionToken = token(), generation = timelineGeneration;
   try {
     const r = await api(`/api/v1/reports?limit=${PAGE_SIZE}&before_id=${oldestLoadedId}`, { headers: authHeaders() });
     const rows = (await r.json()).reports;
+    if (token() !== sessionToken || generation !== timelineGeneration) return;
     const tb = $("report-rows");
     for (const rep of rows) tb.appendChild(makeRow(rep));
     if (rows.length) {
@@ -394,6 +465,7 @@ async function loadOlder() {
 }
 
 function resetTimeline() {
+  timelineGeneration++;
   $("report-rows").innerHTML = "";
   maxSeenId = null; oldestLoadedId = null;
   $("more-btn").hidden = true;
@@ -824,6 +896,12 @@ document.querySelectorAll("[data-agent-question]").forEach(button => button.addE
   $("agent-prompt").value = button.dataset.agentQuestion;
   $("agent-prompt").focus();
 }));
+$("agent-prompt").addEventListener("keydown", event => {
+  // 한글 조합 확정 Enter는 전송으로 처리하지 않는다.
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!event.repeat && !agentRun) $("agent-form").requestSubmit($("agent-send"));
+});
 $("agent-form").addEventListener("submit", async event => {
   event.preventDefault();
   if (agentRun) return;
@@ -1051,6 +1129,9 @@ $("monitor-alerts-latest").addEventListener("click", () => monitorView(session =
 
 /* auth + boot */
 function showLogin() {
+  stopEventAlarms();
+  closeHistoryCleanup();
+  $("history-cleanup-result").textContent = "";
   resetPhotoView();
   stopMonitor();
   resetAgent();
@@ -1070,7 +1151,7 @@ function showDash() {
   resetTimeline();
   latestByDev.clear();
   updateClock(); // topbar clock repaint on entry/restoration
-  renderAlertPanel(); // restore undismissed warning/critical alerts from localStorage
+  startEventAlarms(); // 확인 상태는 서버에서 복원한다.
   startMonitor();
   loadDevices(true).then(pollTimeline);
   clearInterval(dashTimer);
@@ -1078,7 +1159,7 @@ function showDash() {
     if (document.hidden) return; // relief when tab in background
     updateClock();
     pollTimeline().then(loadDevices);
-    refreshMonitor();
+    refreshMonitor(); refreshEventAlarms();
     $("poll-info").textContent = `갱신 ${fmtDT(new Date().toISOString())}`;
   }, 5000);
   const rid = sessionStorage.getItem("edge_active_query");
@@ -1102,7 +1183,7 @@ $("device-select").addEventListener("change", () => {
   sessionStorage.setItem("edge_device", $("device-select").value);
   loadDevices(true);
 });
-$("refresh-btn").addEventListener("click", () => { pollTimeline().then(loadDevices); });
+$("refresh-btn").addEventListener("click", () => { pollTimeline().then(loadDevices); refreshEventAlarms(); });
 $("more-btn").addEventListener("click", () => loadOlder());
 $("query-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1119,6 +1200,85 @@ $("query-form").addEventListener("submit", async (e) => {
   fail(toKo(body.error_code, `질의 접수 실패 (${r.status})`));
 });
 
+/* E-32: 기간과 대상을 먼저 확인하고, 같은 로그인에서 확정한다. */
+function closeHistoryCleanup() {
+  const run = historyCleanupRun;
+  historyCleanupRun = null;
+  if (run) run.controller.abort();
+  $("timeline-delete-btn").disabled = false;
+  if ($("history-cleanup-dialog").open) $("history-cleanup-dialog").close();
+}
+$("history-keep-days").addEventListener("change", () => {
+  $("history-custom-label").hidden = $("history-keep-days").value !== "custom";
+  if (!$("history-custom-label").hidden) $("history-custom-days").focus();
+});
+$("history-cleanup-dialog").addEventListener("close", () => {
+  if (!$("history-cleanup-dialog").open) closeHistoryCleanup();
+});
+$("history-cleanup-dialog").addEventListener("cancel", event => {
+  if (historyCleanupRun?.committing) event.preventDefault();
+});
+$("history-cleanup-cancel").addEventListener("click", closeHistoryCleanup);
+$("timeline-delete-btn").addEventListener("click", async () => {
+  const raw = $("history-keep-days").value;
+  const days = Number(raw === "custom" ? $("history-custom-days").value : raw);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    $("history-cleanup-result").textContent = "보관 일수는 1~3650일의 정수로 입력하세요.";
+    $("history-custom-days").focus();
+    return;
+  }
+  const run = { controller: new AbortController(), plan: null, committing: false };
+  historyCleanupRun = run;
+  $("timeline-delete-btn").disabled = true;
+  $("history-cleanup-confirm").disabled = true;
+  $("history-cleanup-confirm").textContent = "삭제";
+  $("history-cleanup-cancel").disabled = false;
+  $("history-cleanup-error").textContent = "";
+  $("history-cleanup-preview").textContent = "삭제 대상을 확인하고 있습니다…";
+  $("history-cleanup-dialog").showModal();
+  try {
+    const response = await api(`/api/v1/messages/cleanup-preview?keep_days=${days}`, {
+      headers: authHeaders(), signal: run.controller.signal });
+    const plan = await response.json();
+    if (historyCleanupRun !== run) return;
+    if (!response.ok) throw new Error(plan.detail?.message || "삭제 대상을 확인하지 못했습니다. 창을 닫고 다시 시도하세요.");
+    run.plan = plan;
+    const cutoff = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "medium", timeStyle: "medium" }).format(new Date(plan.cutoff));
+    $("history-cleanup-preview").textContent = `최근 ${plan.keep_days}일을 보관합니다.\n${cutoff} (한국시간) 이전의 보고 ${plan.delete_reports.toLocaleString()}건·이벤트 ${plan.delete_events.toLocaleString()}건을 삭제합니다.\n예상 잔여 기록: ${plan.remaining_messages.toLocaleString()}건`;
+    if (!plan.delete_total) $("history-cleanup-preview").textContent += "\n삭제할 이전 기록이 없습니다.";
+    $("history-cleanup-confirm").textContent = `${plan.delete_total.toLocaleString()}건 삭제`;
+    $("history-cleanup-confirm").disabled = plan.delete_total === 0;
+  } catch (error) {
+    if (historyCleanupRun === run && error.name !== "AbortError") $("history-cleanup-error").textContent = error.message;
+  }
+});
+$("history-cleanup-confirm").addEventListener("click", async () => {
+  const run = historyCleanupRun;
+  if (!run?.plan || run.committing || !run.plan.delete_total) return;
+  run.committing = true;
+  $("history-cleanup-confirm").disabled = true;
+  $("history-cleanup-cancel").disabled = true;
+  $("history-cleanup-error").textContent = "";
+  try {
+    const response = await api("/api/v1/messages/cleanup", { method: "POST", headers: authHeaders(),
+      body: JSON.stringify({ preview_id: run.plan.preview_id }), signal: run.controller.signal });
+    const result = await response.json();
+    if (historyCleanupRun !== run) return;
+    if (!response.ok) throw new Error(result.detail?.message || "삭제에 실패했습니다. 대상을 다시 확인하세요.");
+    closeHistoryCleanup();
+    $("history-cleanup-result").textContent = `보고 ${result.deleted_reports.toLocaleString()}건·이벤트 ${result.deleted_events.toLocaleString()}건 삭제 · 남은 기록 ${result.remaining_messages.toLocaleString()}건`;
+    resetTimeline(); latestByDev.clear(); renderDevices(); invalidateEventAlarms();
+    pollTimeline(); loadDevices(true);
+  } catch (error) {
+    if (historyCleanupRun !== run || error.name === "AbortError") return;
+    $("history-cleanup-error").textContent = error.message;
+    // 실패/기한 경과 후에는 새 미리보기로 대상을 다시 확인한다.
+    run.plan = null;
+    run.committing = false;
+    $("history-cleanup-cancel").disabled = false;
+  }
+});
+
 /* E-02 wipe: typed confirmation ('삭제'), then DELETE + counts feedback */
 function openDeleteDialog() {
   $("delete-confirm-input").value = "";
@@ -1126,7 +1286,6 @@ function openDeleteDialog() {
   $("delete-dialog").showModal();
 }
 $("delete-btn").addEventListener("click", openDeleteDialog);
-$("timeline-delete-btn").addEventListener("click", openDeleteDialog);
 $("delete-confirm-input").addEventListener("input", (e) => {
   $("delete-confirm-btn").disabled = e.target.value !== "삭제";
 });
@@ -1138,7 +1297,7 @@ $("delete-confirm-btn").addEventListener("click", async () => {
     if (!r.ok) { $("delete-dialog").close(); fail(toKo("INTERNAL_ERROR", "삭제에 실패했습니다.")); return; }
     const n = await r.json();
     $("delete-dialog").close();
-    resetTimeline();
+    resetTimeline(); invalidateEventAlarms();
     pollTimeline();
     latestByDev.clear();
     loadDevices(true);
@@ -1152,7 +1311,7 @@ $("delete-confirm-btn").addEventListener("click", async () => {
   }
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && token() && !$("dash").hidden) { updateClock(); pollTimeline(); loadDevices(true); refreshMonitor(); }
+  if (!document.hidden && token() && !$("dash").hidden) { updateClock(); pollTimeline(); loadDevices(true); refreshMonitor(); refreshEventAlarms(); }
 });
 
 if (token()) showDash();

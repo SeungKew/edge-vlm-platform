@@ -1,5 +1,78 @@
 # 진행 기록
 
+## 2026-11-03 — 알람·타임라인·입력 UI 변경 커밋 검증
+
+- 사용자 커밋 요청에 따라 E-32/33, Enter 전송, 미확인 감시 알림 분홍색, 주기 스케줄러 정상 INFO 억제 및 관련 문서/시험만 인덱스에 분리했다. 기존 SMS/자연어 확장·날짜/감시 질의 보완·이미지·runtime 설정 등 나머지 미커밋 변경은 작업 트리에 보존한다. 공유 파일은 필요한 부분만 스테이징하고 원본 파일은 되돌리지 않았다.
+- 커밋 대상만 git checkout-index로 /tmp/edge-vlm-staged-vsavsfxf에 추출하여 임시 DB/모의 모델로 전체 pytest → 698 passed, 1 warning (39.02s). 별도 미커밋 시험을 삭제/skip한 것이 아니라 커밋된 기반과 이번 인덱스만 검증했다. 이 복사본은 커밋 기준 runtime 설정을 사용하므로 작업 트리 confirmations=1의 기존2실패와 구분한다.
+- 같은 복사본 node --check web/app.js, 실제 임시 서버/독립 브라우저2개/별도 관리자 로그인·확인 공유·재시작 인수 PASS. Chromium 대시보드1366/1920/1024/768/390 각각74/74/70/71/71, Agent1280/390 각63, 감시1280/390 각42 검사 통과. git diff --cached --check 통과. 검증 후 기록만 추가했다.
+- NOT RUN: 운영 DB/서버 재시작·배포, 실제 모델/단말/SMS/M5. 별도 confirmations 설정 변경은 이번 커밋에 포함하지 않는다.
+
+
+## 2026-11-02 — 이벤트 알람 확인 서버 영속·전 관리자 공유 구현 (E-33)
+
+- 사용자가 E-33 제안을 승인한 뒤 구현했다. 관련 WEB-001/003, SRV-004/005/006, NFR-002/007/008, E-28/32. 기존 미커밋 변경/운영 설정은 보존했다. SQLite event_alarm_acknowledgements에 장치/메시지 키·확인 시각만 저장한다. 원본 FK/기한/500개 제한이 없어 기록 정리·동일 UUID 재전송·DB 재개방 뒤에도 확인 표식을 유지한다. 보고·이벤트 원문/감시·SMS·사진은 확인 동작으로 삭제하지 않는다.
+- 관리자 GET /api/v1/event-alarms는 최근50개/전체 수/50개 밖의 최신 critical/알림음 기준 최신 id를 제공한다. POST /api/v1/event-alarms/acknowledge는 등록 장치·UUIDv4 검증 후 개별 목록(최대1000개) 또는 당시 전체를 원자적으로 확인한다. 반복 확인은 멱등이며 DB COMMIT 실패는 롤백한다. 환경변수 관리자/추가 DB 관리자/인증 비활성 로컬 설정의 기존 의미를 유지한다.
+- 상단 확인·카드 X는 같은 이벤트를 전역 확인한다. API 성공 뒤에만 두 표시에서 제거하고 실패하면 알람과 오류를 표시한다. 다른 브라우저는 기존5초 갱신 또는 탭 복귀에 반영한다. 중복 클릭·확인 전 조회의 늦은 응답·로그아웃/재로그인 뒤 이전403 응답을 처리한다. 초기 복원에는 경고음을 내지 않고 새 이벤트만 알린다. 브라우저 로컬 원문 캐시는 제거했다.
+- 이전 두 로컬 해제 키 목록은 인증 후 등록 장치와 대조해 서버로 이관하고 성공한 뒤 로컬 키/원문 캐시를 지운다. 실패 시 키를 보존하고 다음 갱신에 재시도한다. 이미 유실된 과거 클릭은 복원할 수 없다. 적용 순서: 서버 재시작 → 예전에 해제한 브라우저부터 새로고침/로그인 → 다른 브라우저 새로고침. CSS/JS 캐시 버전을20261102-event-alarms1로 갱신했다. README/요구사항/결정에 동작과 한계를 반영했다.
+- TDD: 신규 API가404로 실패함을 먼저 확인했다. 신규15개 pytest는 독립 세션/DB 재개방, 원본 보존/삭제 후 재전송·새 UUID, 50개 초과/오래된 critical/전체 확인 후 새 도착, 권한·엄격 입력·등록 장치·혼합 요청 원자성, 대문자 UUID·다중 관리자, SQL 실패 롤백·601개 표식 보존, 개발 인증 스위치를 검증한다. 기존 시험 삭제/skip 없음.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_event_alarms.py server/tests/test_m2_dashboard.py server/tests/test_m2_admin_history.py server/tests/test_history_cleanup.py server/tests/test_m1_protocol.py -q --tb=short` → **63 passed, 1 warning (14.04s)**. Chromium `agent_ui_browser.py --dashboard` 및 `--dashboard --dark` 각각1366/1920/1024/768/390에서 **74/74/70/71/71, failures=[](각360·총720검사)**. 기본 Agent1280/390 각63건(126), 감시 각47건(94) 통과. API 실패/COMMIT 대기·새 저장소·이관·늦은 조회/이전 인증 응답·복원 경고음·탭 복귀 동기화를 포함한다.
+- `.venv/bin/python server/tests/event_alarm_browser.py` → **PASS**. 모의 API가 아닌 실제 임시 FastAPI/Uvicorn·SQLite에 Chromium 독립 컨텍스트2개(1280/390), 환경변수 관리자와 추가 DB 관리자로 실제 웹 로그인했다. 확인/X/전체 공유·임시 서버 실제 재시작 후 재로그인/무재등장·동일 내용 새 UUID 재표시를 검증했다. 합성 이벤트만 사용했다.
+- 현재 작업 트리 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **848 passed, 2 failed, 1 warning (42.93s)**. 실패는 test_runtime_integration.py::test_new_defaults_explicit_values_existing_job_preserved와 test_runtime_settings.py::test_shipped_defaults_and_cwd_independence이며, 앞선 E-32 검증과 동일하게 별도 수정된 runtime-config.json confirmations=1을 기존 시험이2로 기대한다. 해당 설정/시험을 임의로 되돌리거나 수정하지 않았다. 전체 통과로 표기하지 않는다.
+- 실패 원인 분리: `/tmp/edge_vlm_cleanup_snapshot.py`로 비밀/운영 데이터 없는 소스 복사본 `/tmp/edge-vlm-cleanup-validation-zluqwx65`에서 confirmations만 기존 기준2로 설정하고 전체 회귀 → **850 passed, 1 warning (43.80s)**. 실제 작업 트리/설정은 변경하지 않았으며 현재 트리의2실패는 별도 설정·시험 정합성 과제로 남는다. 최종 실행 출력 보관 실패로 pytest/기본 Agent/감시/독립 프로필 검증을 로그에 한 번 더 수집했으며, 위 결과는 수집된 최종 실행 기준이다. 검증 결과 기록만 수정한 뒤 테스트는 반복하지 않는다.
+- `node --check web/app.js` 및 browser/agent_ui.js·dashboard_ui.js·monitor_ui.js 구문 검사, `git diff --check` 통과. **NOT RUN:** 운영 DB 적용·운영 서버 재시작/배포/운영 브라우저, 실제 Android/VLM/SMS/모델·외부 현장/M5. 임시 서버 재시작/실제 브라우저 검증과 운영 적용을 구분한다.
+
+## 2026-11-02 — 다른 브라우저에서 해제 알람 재등장 진단·E-33 제안
+
+- 사용자가 상단 빨간 배너와 ‘알람 현황’ 분홍 카드가 다른 브라우저에서 다시 보인다고 신고했다. WEB-001/003, NFR-008 경로를 확인했다. 현재 dismissAlarmBanner/dismissAlert/clearAlerts는 localStorage의 edge_alarm_banner_dismissed/edge_alert_dismissed를 기록하며 서버 API를 호출하지 않는다. activeAlerts도 edge_alerts로 브라우저에만 캐시된다. 각각 해제 키는 최근500개만 남긴다. 쿠키가 아니라 localStorage이며 브라우저 간 공유/서버 영구 확인은 구현돼 있지 않았다.
+- pollTimeline은 서버의 report/event를 읽어 로컬 dismissed 키가 없는 warning/critical을 다시 복원한다. 새 브라우저의 로컬 키가 비어 있으므로 재등장한다. 기존 브라우저 검사는 같은 저장소를 유지한 새로고침 유사 복원만 검증했고 독립 프로필 간 동기화를 검증하지 않았다. 별도 ‘최근 감시 알림’의 DB 읽음 기능과는 다른 경로다.
+- 기대 동작을 제공하려면 DB 확인 상태와 전 관리자 공유/확인·X의 일관된 의미가 필요하다. AGENTS.md의 명세 변경 선기록/확인 규칙에 따라 E-33 제안·영향 시험을 먼저 기록했다. (device_id,message_id)의 영구 확인 표식, 서버 미확인 목록/확인 API·5초 동기화, 기존 해제 키 이관, 원본 보존 및 새 이벤트 표시를 제안한다. 승인 대기이며 제품 코드/운영 알람·DB는 변경하지 않았다.
+- 검증은 코드/저장·조회 경로 내용 검토 및 git diff --check. pytest/브라우저·독립 실제 프로필/운영 데이터/서버 재시작·외부 단말/M5는 NOT RUN(진단·제안만 있음). 기존 작업 트리 변경을 보존했다.
+
+## 2026-11-02 — PeriodicMonitor.tick 반복 실행 로그 정리
+
+- 사용자가 콘솔의 PeriodicMonitor.tick 반복 로그가 신경 쓰인다고 문의했다. 코드와 설치된 APScheduler 소스를 확인했다. dispatcher는0.5초마다 실행할 Job 유무를 확인하고, 라이브러리 apscheduler.executors.default가 Running job/실행 성공을 매번 INFO로 기록한다. main의 INFO 기본 설정으로 콘솔에 전달된다. 실제 스마트폰/VLM 호출은 각 Job의 next_run_at/interval_seconds를 따르며0.5초마다 전송하는 의미가 아니다. 사용자 실제 행/로그 등급은 별도 미확인이다.
+- PeriodicMonitor.start에서 해당 executor 로거만 WARNING 수준으로 설정했다. 타이머/작업/실제 질의 주기·기한·상태는 바꾸지 않았고 APScheduler WARNING/ERROR 및 edge-vlm 장치/질의 INFO는 유지한다. docs/monitor-jobs.md에 차이를 안내했다. 기존 미커밋 변경과 runtime 설정은 보존했다.
+- TDD: 설치된 run_coroutine_job으로 무작업 tick을 실제 실행하는 새 회귀1건에서 반복 INFO가 캡처되어 실패함을 먼저 확인했다. 수정 뒤 정상 실행 EVENT_JOB_EXECUTED, executor INFO 미출력, executor WARNING/ERROR와 애플리케이션 INFO 출력 보존을 검증했다. 기존 테스트 삭제/skip 없음.
+- `.venv/bin/python -m pytest server/tests/test_monitor_periodic.py server/tests/test_monitor_events.py -q --tb=short` → **52 passed, 1 warning (4.82s)**. 기존 Starlette/httpx 경고1건이다. 임시 DB·모의 서비스/가짜 소켓만 사용했고 운영 장치/모델/SMS를 호출하지 않았다. git diff --check 통과. 로그 수준의 독립 값 변경으로 관련 스케줄러·시작/복구·보고 처리 회귀를 수행했다. 전체 pytest/브라우저/실제 운영 로그 반영은 NOT RUN. 최종 검증 후 기록만 갱신하며 검사를 반복하지 않는다.
+- 적용은 서버 재시작 후 이루어진다. 실제 WARNING/ERROR인 반복 로그가 있다면 이 변경으로 숨기지 않는다.
+
+## 2026-11-02 — 타임라인 기간 정리 조작부 우측 배치
+
+- 사용자가 기간 선택/삭제 UI를 타임라인 제목 아래 대신 오른쪽 끝에 배치해 관찰 기록을 더 보여 달라고 요청했다. 관련 E-32 UI, WEB-001/003, NFR-008. 영문 표시와 제목을 timeline-heading으로 묶어 왼쪽에 두고 조작부는 오른쪽에 배치했다. 좁은 카드에서는 조작부만 세로로 정렬하고 넓은 카드에서는 가로로 표시하는 container query를 사용했다. 비어 있는 삭제 결과 안내는 display:none으로 공간을 차지하지 않도록 했다.
+- HTML/CSS와 배치 브라우저 검사를 패치하고 CSS 캐시 버전을20261102-history-head2로 갱신했다. JS 제품 코드/API/삭제 조건은 변경하지 않았다. 기존 미커밋 변경은 보존했다. 제목 오른쪽 배치/빈 안내 공간을 검사하는 의미 있는 레이아웃 회귀2건을 추가했고 문구·색상 고정 시험은 추가하지 않았다.
+- 변경 전 Chromium1366에서 기존 배치의 두 검사 실패를 확인했다. 변경 후 `.venv/bin/python server/tests/agent_ui_browser.py --dashboard`와 `... --dashboard --dark` 각각1366/1920/1024/768/390에서 **65/65/61/62/62 passed, failures=[](각315·총630검사)**. 직접 입력/미리보기/취소·확정·만료/로그아웃과 기존 대시보드 흐름도 유지됐다. 라이트 데스크톱과 별도 렌더링한 다크 모바일의 실제 타임라인 영역 캡처를 검토했다.
+- node --check server/tests/browser/dashboard_ui.js, git diff --check 통과. API/SSE/기록은 모의 응답이며 운영 데이터/실제 삭제를 사용하지 않았다. Python/전체 회귀·node --check web/app.js는 NOT RUN(제품 HTML/CSS만 변경). 운영 브라우저 반영/실기기 인수도 NOT RUN. 최종 검증 후 기록만 갱신하며 검사를 반복하지 않는다.
+- 적용은 웹 새로고침으로 가능하며 이번 배치 수정 자체에는 서버 재시작이 필요 없다.
+
+## 2026-11-02 — 타임라인 기간 보관 수동 기록 정리 (E-32)
+
+- 사용자가 ‘최근N일 보관·그 이전 삭제’ 제안을 승인했다. E-32에 API/범위/미리보기·확인·호환/영향 시험을 코드 전에 기록했다. 관련 E-02/16/22, WEB-001/003, SRV-004/005/006, NFR-002/007/008. 기존 미커밋 변경을 보존했다. 기간 정리는 타임라인 전용이며 하단 전체 삭제 버튼/API·타이핑 확인은 별도로 유지한다.
+- 타임라인에 최근1/3/5(기본)/7/30일 및 직접 정수1~3650일 선택과 ‘이전 기록 삭제’를 추가했다. 1일은24시간이다. 서버 수신 received_at 기준 now-N×24시간 이전만 정리하며 cutoff와 같은 시각은 보관한다. 화면에는 한국시간 경계·보고/이벤트 각각의 삭제 건수와 예상 잔여를 표시하고 명시 확인 뒤 실행한다. 완료 후 실제 삭제/잔여 건수를 알리고 타임라인/장치 최근 관찰을 갱신한다. 0건/잘못된 입력/조회·삭제 실패/기한 만료/중복 클릭/취소/로그아웃·늦은 응답을 처리한다. CSS/JS 캐시 버전은20261102-history-cleanup1이다.
+- HistoryCleanup의 관리자 인증 GET /api/v1/messages/cleanup-preview?keep_days=N은 기준 시각과 최대 message id를 고정한다. POST /api/v1/messages/cleanup은 UUID preview_id만 받아 같은 세션/120초 안에 확정한다. 최대100개 메모리 계획·만료/세션 해시·권한 재검증·고정 cutoff/id 상한으로 미리보기 후 새 기록은 제외한다. 재요청은 같은 영수증을 돌려주며 DB 실패는 계획을 소비하지 않는다. 서버 재시작 때 계획은 초기화된다. 새 의존성/스키마/자동 Scheduler·WS 변경은 없다.
+- Database는 report/event 원본에만 julianday(received_at)<cutoff 및 id<=미리보기 상한 조건으로 카운트/삭제한다. queries/장치/토큰/감시·평가·알림/SMS/사진 원장은 건드리지 않는다. 삭제와 감시 평가가 경합하면 기존 SOURCE_MISSING/유효성 재검증으로 새 알림 생성을 막는다. 원본에서 분리해 저장한 기존 알림 근거는 보존한다. 타임라인 초기화 세대를 추가해 삭제 전 시작된 장치/타임라인/이전 페이지 응답이 삭제 후 캐시/행을 복원하지 못하게 했다.
+- TDD: 새 API가404로 실패하는 것을 먼저 확인했다. 신규13건(기간 API12건+감시 경합1건)은 UTC/KST 경계·동일 cutoff 보존·촬영/수신 구분, 타입별/실제 잔여 건수·신규 ID 보존·중복 실행, 입력/인증/다른 세션·기한/계획 상한·토큰 폐기, 다른 원장 보존·DB 실패 롤백/재확인, 감시 평가 중 원본 정리의 무알림/Job 보존을 검증한다. 운영 DB/기기/모델은 사용하지 않았다. 기존 테스트 삭제/skip 없음. 상단 버튼의 기존 전체삭제 공유창 브라우저 검사는 새 기간 미리보기/확정 및 하단 별도 타이핑 확인 동작 검사로 갱신했다.
+- 최종 관련 `.venv/bin/python -m pytest server/tests/test_history_cleanup.py server/tests/test_m2_admin_history.py server/tests/test_m2_dashboard.py server/tests/test_monitor_events.py server/tests/test_monitor_jobs.py -q --tb=short` → **120 passed, 1 warning (7.47s)**. Chromium `agent_ui_browser.py --dashboard` 및 `--dashboard --dark` 각각1366/1920/1024/768/390 폭 **63/63/59/60/60, failures=[](각305·총610검사)**. 기존 Agent1280/390 각각63건(126), 총736검사 통과. 초기 브라우저 모의 UUID의 data: 페이지 randomUUID 미지원은 기존 agentUUID fallback을 쓰도록 검사 환경에서 보완했다. 실제 라이트 데스크톱 및 별도 렌더링한 다크 모바일 기간 선택·확인창 캡처를 직접 검토했다.
+- 실제 작업 트리 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **832 passed, 2 failed, 1 warning (39.64s)**. 실패는 test_runtime_integration.py::test_new_defaults_explicit_values_existing_job_preserved와 test_runtime_settings.py::test_shipped_defaults_and_cwd_independence다. 이번 작업에서 수정하지 않은 runtime-config.json의 confirmations가1이고 두 기존 시험은2를 기대한다. 해당 파일은17:46:00 KST 수정 상태이며 별도 변경을 되돌리지 않았다. 이 결과를 전체 통과로 표기하지 않는다.
+- 설정 불일치를 분리 검증하기 위해 운영 데이터/비밀 파일을 제외한 현재 소스를 `/tmp/edge-vlm-cleanup-validation-33i26zzw`로 복사하고 그 복사본의 confirmations만 기존 시험 기준2로 설정했다. 운영 DB 대신 임시 경로·모델 키 공백을 사용하고 `/tmp/edge_vlm_cleanup_snapshot.py`로 전체 pytest를 실행 → **834 passed, 1 warning (40.46s)**. 실제 소스/설정/시험은 이 검증을 위해 수정하지 않았다. 재실행은 최초 전체 실패 원인을 분리 확인하기 위한 것이며, 현재 작업 트리의2실패는 별도 설정/시험 정합성 과제로 남는다. 경고는 기존 Starlette/httpx deprecation이다.
+- node --check web/app.js, node --check server/tests/browser/agent_ui.js, node --check server/tests/browser/dashboard_ui.js, git diff --check 통과. 승인된 sandbox 밖에서 Chromium/임시 DB·모의 LLM·합성 서비스만 사용했다. 최종 결과 뒤 기록만 갱신하며 검사를 반복하지 않는다. README/SRV-006에 수동 정리 범위/사용법을 반영했다.
+- 적용: 새 코드/API를 위해 서버 재시작, CSS/JS 반영을 위해 웹 새로고침이 필요하다. **NOT RUN:** 운영 DB·실제 기록 정리/배포·서버 재시작·운영 브라우저, 실제 Android/VLM/SMS/모델·외부 현장/M5. 수동 삭제 기능이며 자동 보관 정리는 추가하지 않았다.
+
+## 2026-11-02 — 최근 감시 알림 배경 분홍색 강조
+
+- 사용자 요청에 따라 최근 감시 알림의 미확인 카드(.monitor-alert.unread)를 파란색에서 분홍색 계열로 변경했다. 라이트는 배경 #ffe4ee/왼쪽 테두리 #d94f8c, 다크는 배경 #422337/테두리 #f78fbd를 적용했다. 읽음 상태와 감시 Job 카드의 기존 표현/알림 동작은 유지한다. 관련 E-18 UI, WEB-001/003, NFR-008이다.
+- index.html의 styles.css 캐시 버전을 20261102-monitor-pink1로 갱신했다. CSS/HTML 주소만 변경했고 JS/API/서버·운영 데이터는 변경하지 않았다. 기존 미커밋 변경을 보존했다. 문구/색상만 고정하는 신규 테스트는 추가하지 않았다.
+- `.venv/bin/python server/tests/agent_ui_browser.py --monitor`, `... --monitor --dark` → **라이트/다크1280/390 각47 passed, failures=[](총188건)**. 모의 API/SSE를 사용했고 라이트 데스크톱·다크 모바일의 실제 Chromium 캡처에서 분홍색 카드와 텍스트 가독성을 직접 검토했다. git diff --check 통과.
+- 웹 새로고침으로 적용 가능하며 서버 재시작은 필요 없다. **NOT RUN:** 운영 브라우저 반영, pytest/전체 회귀·node --check(CSS만 변경), 실제 단말/LLM·운영 데이터·M5. 최종 검사 뒤 기록만 갱신하고 검사를 반복하지 않는다.
+
+## 2026-11-02 — 현장눈 대화 Enter 전송 (E-12 보완)
+
+- 사용자 요청에 따라 대화 질문 textarea(agent-prompt)에 keydown 처리를 추가했다. Enter는 requestSubmit(agent-send)로 기존 버튼의 폼 검증/전송 흐름을 재사용한다. Shift+Enter와 한글 조합 중 isComposing/keyCode229는 기본 입력을 유지한다. 일반 Enter의 기본 줄바꿈은 막고, 키 반복/진행 중 요청은 추가 submit을 만들지 않는다. 공백은 기존 검증으로 전송하지 않는다. 보조 기간 분석/장치 직접 질의와 API/서버 동작은 바꾸지 않았다.
+- 안내 문구에 Enter/Shift+Enter 사용법을 추가하고 index.html의 app.js 캐시 버전을 20261102-enter1로 갱신했다. 기존 미커밋 변경은 보존했다. 새 키보드 브라우저9개 검사는 한글 조합·229·Shift/다른 키·공백, Enter 전송/여러 줄 본문, 진행 중/반복 중복 방지를 확인한다. 단순 문구 고정 시험은 추가하지 않았다.
+- TDD: 수정 전 Chromium1280에서 Enter 전송/본문/중복 검사4건 실패(59 passed)를 먼저 확인했다. 수정 후 `.venv/bin/python server/tests/agent_ui_browser.py` → **1280/390 각각63 passed, failures=[]**. 데스크톱·모바일 캡처를 직접 검토했다. API/SSE는 모의 응답이며 브라우저 합성 KeyboardEvent를 사용한다.
+- `.venv/bin/python -m pytest server/tests/test_agent.py -q --tb=short` → **36 passed, 1 warning (0.78s)**. 기존 Starlette/httpx 경고1건이다. node --check web/app.js, node --check server/tests/browser/agent_ui.js, git diff --check 통과. 승인된 sandbox 밖에서 Chromium·임시 DB/모의 LLM만 사용했다. 최종 검증 후 기록만 갱신하며 검사를 반복하지 않는다.
+- 적용은 웹 새로고침으로 가능하며 서버 재시작은 필요 없다. **NOT RUN:** 실제 OS/하드웨어 한글 IME·운영 브라우저 입력, 실제 LLM/스마트폰·운영 DB, 전체 pytest(독립 UI 입력 변경이라 관련 API/브라우저로 검증), 외부 현장/M5.
+
+
 ## 2026-11-02 — 동일 권한 관리자 추가 계정 (E-28)
 
 - 사용자 명확화 및 구현 승인에 따라 코드 전에 E-28 설계/영향 시험을 기록했다. 관련 SRV-006, WEB-001/003, NFR-002/007. 기존 env 계정은 유지하고 SQLite admin_accounts에 추가 계정 username + 솔트/scrypt 해시만 저장한다. 새 의존성 없이 표준 라이브러리를 사용했다. 기존 미커밋 변경은 보존했다.

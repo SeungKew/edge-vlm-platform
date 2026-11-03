@@ -63,6 +63,8 @@ class PeriodicMonitor:
             return
         self.closing = False
         self._restore()
+        # 0.5초마다 반복되는 정상 실행 로그만 줄이고 경고·오류는 유지한다.
+        logging.getLogger('apscheduler.executors.default').setLevel(logging.WARNING)
         self.scheduler = AsyncIOScheduler(timezone=timezone.utc, event_loop=asyncio.get_running_loop())
         self.scheduler.add_job(self.tick, "interval", seconds=0.5, id="monitor-periodic-dispatch",
                                max_instances=1, coalesce=True, misfire_grace_time=1)

@@ -12,12 +12,78 @@ localStorage.setItem("edge_sound", "off");
 window.__uiError = "";
 window.addEventListener("error", event => { window.__uiError = String(event.message); });
 window.__mock = { agents: [], reports: [], mode: "stream", calls: [] };
+// 서버 확인 원장은 브라우저 저장소와 분리된 합성 상태다.
+function mockEventRecords() {
+  return [...new Map([...(__mock.eventAlarms || []), ...(__mock.reports || [])]
+    .filter(row => row.type === "event" && ["warning", "critical"].includes(row.payload?.severity))
+    .map(row => [alarmKey(row), row])).values()];
+}
+function mockEventFeed() {
+  const acknowledged = (__mock.eventAcknowledged ||= new Set());
+  const records = mockEventRecords();
+  __mock.eventLatest = Math.max(__mock.eventLatest || 0, ...records.map(row => row.id), 0);
+  const pending = records.filter(row => !acknowledged.has(alarmKey(row))).sort((a, b) => b.id - a.id);
+  return { alarms: pending.slice(0, 50), total: pending.length,
+    critical: pending.find(row => row.payload.severity === "critical") || null, latest_id: __mock.eventLatest };
+}
+function mockAcknowledgeEvent(body) {
+  const keys = body.all ? mockEventRecords().map(alarmKey) : body.events.map(alarmKey);
+  const acknowledged = (__mock.eventAcknowledged ||= new Set());
+  let count = 0;
+  for (const key of keys) { if (!acknowledged.has(key)) count++; acknowledged.add(key); }
+  return { ...mockEventFeed(), acknowledged_count: count };
+}
 window.fetch = async (url, options = {}) => {
   const path = String(url);
   __mock.calls.push(path);
   const json = value => new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
+  if (path === "/api/v1/event-alarms") {
+    const snapshot = mockEventFeed();
+    if (__mock.eventAlarmDefer) return new Promise(resolve => { __mock.eventAlarmPending = { options, resolve: () => resolve(json(snapshot)), rejectAuth: () => resolve(new Response("", {status:403})) }; });
+    return json(snapshot);
+  }
+  if (path === "/api/v1/event-alarms/acknowledge") {
+    const body = JSON.parse(options.body);
+    (__mock.eventAckCalls ||= []).push({body, options});
+    if (__mock.eventAckFail) return new Response("{}", { status: 503 });
+    if (__mock.eventAckDefer) return new Promise(resolve => { __mock.eventAckPending = {options, resolve: () => resolve(json(mockAcknowledgeEvent(body))) }; });
+    return json(mockAcknowledgeEvent(body));
+  }
   if (path === "/api/v1/devices") return json({ devices: __mock.devices || [{ device_id: "phone001", name: "1번 현장", connection_state: "online", last_seen_at: new Date().toISOString(), app_version: "test", status: null }] });
-  if (path.startsWith("/api/v1/reports")) return json({ reports: __mock.reports });
+  if (path.startsWith("/api/v1/reports")) {
+    if (__mock.deferReports) {
+      __mock.deferReports = false;
+      const reports = structuredClone(__mock.reports);
+      return new Promise(resolve => { __mock.lateReports = () => resolve(json({ reports })); });
+    }
+    return json({ reports: __mock.reports });
+  }
+  if (path.startsWith("/api/v1/messages/cleanup-preview")) {
+    const days = Number(new URL(path, "https://synthetic.test").searchParams.get("keep_days"));
+    const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+    const targets = __mock.reports.filter(row => new Date(row.received_at) < new Date(cutoff));
+    const preview = { preview_id: agentUUID(), keep_days: days, cutoff,
+      delete_reports: targets.filter(row => row.type === "report").length,
+      delete_events: targets.filter(row => row.type === "event").length,
+      delete_total: targets.length, remaining_messages: __mock.reports.length - targets.length };
+    (__mock.cleanupPreviews ||= []).push({ preview, options, ids: new Set(targets.map(row => row.id)) });
+    if (__mock.cleanupPreviewFailure) return new Response(JSON.stringify({ detail: { message: "미리보기 실패" } }), { status: 500 });
+    if (__mock.cleanupPreviewDefer) return new Promise(resolve => { __mock.latePreview = () => resolve(json(preview)); });
+    return json(preview);
+  }
+  if (path === "/api/v1/messages/cleanup") {
+    const body = JSON.parse(options.body);
+    (__mock.cleanupPosts ||= []).push({ body, options });
+    const plan = __mock.cleanupPreviews.find(item => item.preview.preview_id === body.preview_id);
+    if (__mock.cleanupFailure) return new Response(JSON.stringify({ detail: { message: "삭제 미리보기가 만료되었습니다." } }), { status: 409 });
+    const commit = () => {
+      __mock.reports = __mock.reports.filter(row => !plan.ids.has(row.id));
+      return json({ deleted_reports: plan.preview.delete_reports, deleted_events: plan.preview.delete_events,
+        deleted_messages: plan.preview.delete_total, remaining_messages: __mock.reports.length });
+    };
+    if (__mock.cleanupCommitDefer) return new Promise(resolve => { __mock.finishCleanup = () => resolve(commit()); });
+    return commit();
+  }
   if (path.startsWith("/api/v1/monitor-jobs")) return json({ jobs: __mock.monitorJobs || [] });
   if (path === "/api/v1/monitor-alerts/stream") {
     const stream = new ReadableStream({ start(controller) {
@@ -157,7 +223,7 @@ window.fetch = async (url, options = {}) => {
     check("취소된 인증 오류가 새 로그인 상태를 지우지 않음", !$("dash").hidden && last().textContent.includes("새 요청 유지"));
     const pending = await send("알림 확인 중");
     __mock.reports = [{ id: 1, type: "event", device_id: "phone001", message_id: "synthetic-critical", received_at: new Date().toISOString(), payload: { severity: "critical", event_code: "smoke_suspected", text: "합성 연기 의심 알림" } }];
-    await pollTimeline();
+    await pollTimeline(); await refreshEventAlarms();
     check("Agent 처리 중 알림 유지", !$("alarm-banner").hidden && $("alert-list").textContent.includes("합성 연기"));
     await complete(pending);
     $("agent-card").scrollIntoView({ block: "start" });
@@ -189,6 +255,30 @@ window.fetch = async (url, options = {}) => {
     const box = $("agent-prompt").getBoundingClientRect();
     check("입력창 화면 폭 안에 배치", box.left >= 0 && box.right <= window.innerWidth);
     check("상단 버튼 줄바꿈 방지", getComputedStyle($("logout-btn")).whiteSpace === "nowrap" && getComputedStyle($("alarm-dismiss")).whiteSpace === "nowrap");
+    // 실제 입력창의 키 이벤트가 기존 submit 흐름을 사용하는지 확인한다.
+    const keyboardBefore = __mock.agents.length;
+    const press = options => {
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options });
+      $("agent-prompt").dispatchEvent(event);
+      return event;
+    };
+    $("agent-prompt").value = "한글 입력 중";
+    check("한글 조합 Enter 전송 방지", !press({ isComposing: true }).defaultPrevented && __mock.agents.length === keyboardBefore);
+    check("조합 확정 229 Enter 전송 방지", !press({ keyCode: 229 }).defaultPrevented && __mock.agents.length === keyboardBefore);
+    check("Shift Enter 기본 줄바꿈 허용", !press({ shiftKey: true }).defaultPrevented && __mock.agents.length === keyboardBefore);
+    check("다른 키 전송 방지", !press({ key: "a" }).defaultPrevented && __mock.agents.length === keyboardBefore);
+    $("agent-prompt").value = "   "; press({});
+    check("공백 Enter 전송 방지", __mock.agents.length === keyboardBefore);
+    $("agent-prompt").value = "첫 줄\n둘째 줄";
+    const enter = press({});
+    check("Enter로 기존 전송 실행", enter.defaultPrevented && __mock.agents.length === keyboardBefore + 1);
+    const keyboardRequest = __mock.agents.length > keyboardBefore ? __mock.agents.at(-1) : null;
+    check("Enter 전송 줄바꿈 본문 보존", keyboardRequest?.body.prompt === "첫 줄\n둘째 줄");
+    $("agent-prompt").value = "처리 중 중복 질문"; press({});
+    check("처리 중 Enter 중복 방지", __mock.agents.length === keyboardBefore + 1);
+    if (keyboardRequest) await complete(keyboardRequest);
+    press({ repeat: true });
+    check("누른 채 반복 Enter 중복 방지", __mock.agents.length === keyboardBefore + 1);
     // Retain a representative state for desktop/mobile screenshot inspection.
     $("agent-clear").click();
     await complete(await send("과거와 현재 비교"), "과거에는 장애물이 의심됐고 현재 프레임에서는 보이지 않습니다. 관찰 범위 밖은 확인할 수 없습니다.", [source, live]);
