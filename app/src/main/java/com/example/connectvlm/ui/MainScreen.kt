@@ -836,7 +836,7 @@ fun MainScreen(
                             Image(
                                 bitmap = bitmap.asImageBitmap(),
                                 contentDescription = "첨부된 이미지",
-                                contentScale = ContentScale.Crop,
+                                contentScale = ContentScale.FillWidth,
                                 modifier = Modifier.fillMaxSize()
                             )
                             Box(

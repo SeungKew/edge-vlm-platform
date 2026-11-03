@@ -55,7 +55,7 @@ data class EventRule(
 
 class MainViewModel : ViewModel() {
 
-    var queryText by mutableStateOf("Describe")
+    var queryText by mutableStateOf("현장의 상황을 설명해줘.")
         private set
 
     var selectedImageUri by mutableStateOf<Uri?>(null)
