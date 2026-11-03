@@ -1,0 +1,32 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Speech bubble background for 👁️‍🗨️ symbol -->
+    <path
+        android:fillColor="#0EA5E9"
+        android:pathData="M 32,24 C 22,24 22,34 22,34 L 22,58 C 22,68 32,68 32,68 L 44,68 L 44,78 L 56,68 L 76,68 C 86,68 86,58 86,58 L 86,34 C 86,24 76,24 76,24 Z" />
+
+    <!-- Eye Outer Contour (White) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 32,46 C 40,32 68,32 76,46 C 68,60 40,60 32,46 Z" />
+
+    <!-- Iris (Emerald Green AI Accent) -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M 54,46 m -10,0 a 10,10 0 1,1 20,0 a 10,10 0 1,1 -20,0" />
+
+    <!-- Pupil (Dark Slate) -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M 54,46 m -5,0 a 5,5 0 1,1 10,0 a 5,5 0 1,1 -10,0" />
+
+    <!-- Light Reflection (White Dot) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 51.5,43.5 m -2,0 a 2,2 0 1,1 4,0 a 2,2 0 1,1 -4,0" />
+
+</vector>
