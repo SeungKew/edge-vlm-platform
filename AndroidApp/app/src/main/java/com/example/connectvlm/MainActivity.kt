@@ -17,6 +17,7 @@ import com.example.connectvlm.ui.MainScreen
 import com.example.connectvlm.ui.SplashScreen
 import com.example.connectvlm.ui.theme.ConnectVLMTheme
 
+// 2026.11.03. 17시 8분
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
