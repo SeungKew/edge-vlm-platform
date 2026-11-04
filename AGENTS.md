@@ -9,6 +9,9 @@ FastAPI + SQLite server, Python virtual device, and vanilla-JS admin web for a p
 3. `docs/implementation-plan.md` — gates: M1 → M2 → external validation/M5 (M3/M4 gates do not apply here).
 4. `docs/decisions.md` — accepted records E-01…E-24; read the relevant E-xx before changing behavior.
 5. Extension/operations docs: `docs/edge_vlm_sms_protocol_v1.0.md` (E-20), `docs/edge_vlm_photo_protocol_v1.0.md` (E-23), `docs/runtime-configuration.md` (E-21), `docs/agent.md`, `docs/monitor-jobs.md`, `docs/LLM서버연동명세서.md`.
+6. `docs/development.md` — server/web/simulator implementation detail, requirement→test map, run/diagnostic notes (moved out of the public README).
+
+`README.md` at the repository root is the **public** overview/install/run document. Keep internal development detail in `docs/development.md`, not in `README.md`.
 
 Need a spec change? Do not edit code first: append a proposal + affected tests to `docs/decisions.md` and ask the user.
 
@@ -79,7 +82,7 @@ Use `.venv` (Python 3.12.3 here); never install into the system Python. There is
 - Limits: 64 KiB UTF-8 per message (close 1009 if over); `text` 1–4000 chars, `prompt` 1–2000, `timeout_sec` 1–120 (default 60).
 - `hello` within 5s; no `report`/`event`/`query_result` before `hello_ack`. A duplicate `device_id` connection evicts the old one with 1008.
 - `report`/`event`: ACK only after the SQLite COMMIT; dedup on `UNIQUE(device_id, message_id)` with `status:duplicate` on resend. `status` snapshots are best-effort and never retransmitted.
-- Query: POST returns `202 + request_id` immediately; one concurrent query per device (excess → `DEVICE_BUSY`); `capture_mode:fresh_frame` only; terminal states immutable; registered-offline POST → `409`, unregistered device → `404 + DEVICE_OFFLINE` (judgment call, see README), mid-query disconnect → `failed/DEVICE_OFFLINE`, timeout → `timed_out/QUERY_TIMEOUT`; never auto-retry a query after reconnect.
+- Query: POST returns `202 + request_id` immediately; one concurrent query per device (excess → `DEVICE_BUSY`); `capture_mode:fresh_frame` only; terminal states immutable; registered-offline POST → `409`, unregistered device → `404 + DEVICE_OFFLINE` (judgment call, see `docs/development.md`), mid-query disconnect → `failed/DEVICE_OFFLINE`, timeout → `timed_out/QUERY_TIMEOUT`; never auto-retry a query after reconnect.
 - Connections live only in memory; restart marks all devices offline and fails pending queries (no durable retry queue). Client reconnect uses exponential backoff + jitter (cap 30s).
 - SMS and photos are negotiated optional extensions (`sms_v1`, `photo_v1`); read their protocol docs before touching them.
 

@@ -1,4 +1,7 @@
-# Edge VLM — M2 (FastAPI + SQLite + 가상 장치 + 관리자 웹 UI)
+# Edge VLM — 개발 문서 (서버·웹·가상 장치)
+
+> 공개용 개요·설치·실행 안내는 루트 [`README.md`](../README.md)를 참고하세요.
+> 이 문서는 서버·웹·가상 장치의 구현 상세, 요구사항→테스트 매핑, 운영·진단 기록을 담습니다.
 
 M2까지 구현됨: M1(서버·DB·가상장치·P-01~P-15) + 동일 프로세스 제공 관리자 UI (`/`).
 M3(Android)·M4(카메라/로컬 VLM)는 다른 개발자가 이미 구현했으며 **본 프로젝트의 구현 범위에서 제외**한다(E-04). 이 저장소는 서버·DB·가상 장치·관리자 웹 UI 및 외부 구현체와의 연동 검증을 담당한다. 외부 Android/VLM의 연동 검증과 M5(현장 시험)는 미실행 상태다. 통신 계약은 `docs/edge_vlm_websocket_protocol_v1.0.md`가 최우선.
@@ -144,7 +147,7 @@ SMS 원장을 지우지 않는다. 번호·본문은 SMS 원장에 저장되므�
 도구 출처/로그에는 번호·본문을 싣지 않는다. 분할SMS 비용·SIM/권한·백그라운드 동작은
 실기기 인수 대상이다. 아직 감시 조건에 SMS 액션을 연결하지 않으며 OS Push/메일도 추가하지 않는다.
 
-통신 규칙·외부 Android 인수 항목: [SMS 프로토콜](docs/edge_vlm_sms_protocol_v1.0.md).
+통신 규칙·외부 Android 인수 항목: [SMS 프로토콜](edge_vlm_sms_protocol_v1.0.md).
 실제 문자 발송/Android 연동은 검증하지 않았으며 합성 WS/모의 로컬 LLM 시험과 구분한다.
 
 ## 현장 사진 보기 (E-23)
@@ -166,7 +169,7 @@ WS는 촬영 명령/응답만 전달하고 사진은 요청별HTTPS PUT의raw JP
 회수되지 않는다. 디스크의`<DB파일명>.photos/`는 비공개 임시 폴더이며 백업에서 제외한다.
 사진은 Agent/LLM/감시자동촬영과 연결하지 않으며 기존 메시지 이력 삭제와도 분리한다.
 
-[Android 공유용 사진 계약](docs/edge_vlm_photo_protocol_v1.0.md)에JSON·HTTP·오류·인수 기준을
+[Android 공유용 사진 계약](edge_vlm_photo_protocol_v1.0.md)에JSON·HTTP·오류·인수 기준을
 기록했다. 서버/합성 장치 테스트와 실제Android·카메라·외부HTTPS/WSS 인수는 구분하며
 외부 실기기 인수와 운영 적용은 NOT RUN이다.
 
@@ -184,11 +187,11 @@ WS Ping/Pong 주기와는 별개이며 status의 무ACK/무재전송 정책은 �
 
 ## Agent 대화 및 검증 (단계 1~6)
 
-운영 기본값은 [runtime-config.json](runtime-config.json), 역할별 LLM 프롬프트는
-[prompts/agent_system.md](prompts/agent_system.md) 등4개 파일에서 관리한다.
+운영 기본값은 [runtime-config.json](../runtime-config.json), 역할별 LLM 프롬프트는
+[prompts/agent_system.md](../prompts/agent_system.md) 등4개 파일에서 관리한다.
 기존 `config.json`은 LLM 연결/모델·heartbeat 설정을 유지한다.
 확인 횟수/cooldown·감시/Agent/SMS 한도·프롬프트 수정 방법과 환경변수 우선순위는
-[운영 설정 가이드](docs/runtime-configuration.md)를 참고한다. 변경 후 서버 재시작이 필요하며
+[운영 설정 가이드](runtime-configuration.md)를 참고한다. 변경 후 서버 재시작이 필요하며
 기존 감시 Job의 저장값은 소급 변경하지 않는다.
 
 관리자 로그인 후 “현장눈과 대화”에서 기록·현재 상황·과거와 현재 비교를 질문한다.
@@ -199,13 +202,13 @@ WS Ping/Pong 주기와는 별개이며 status의 무ACK/무재전송 정책은 �
 기존 기간 분석과 장치 직접 질의는 “보조 기능”을 펼쳐 사용할 수 있다.
 
 기본 한도는 반복6/VLM2회/전체120초이며 환경변수로 설정한다.
-[API·설정·사용법](docs/agent.md), [읽기 도구 스키마](docs/agent-tools.md),
-[단계 6 결과·화면 수락 절차·운영 실행·남은 항목](docs/agent-acceptance.md)을 참고한다.
+[API·설정·사용법](agent.md), [읽기 도구 스키마](agent-tools.md),
+[단계 6 결과·화면 수락 절차·운영 실행·남은 항목](agent-acceptance.md)을 참고한다.
 저장소 검증 통과와 외부 Android/실제 VLM/현장 인수는 구분한다.
 
 ## 감시 Job 관리·보고/주기 기반 조건 평가·알림 UI·Agent Tool (J1~J6)
 
-감시 Job 관리 API(J1)·조건 평가기(J2)·보고 기반 감시(J3)·주기 재관찰(J4)은 [docs/monitor-jobs.md](docs/monitor-jobs.md)를 참고한다.
+감시 Job 관리 API(J1)·조건 평가기(J2)·보고 기반 감시(J3)·주기 재관찰(J4)은 [monitor-jobs.md](monitor-jobs.md)를 참고한다.
 활성 event_driven Job은 새 report/event 저장 후 백그라운드에서 평가하고 충족 시 SQLite에 알림을 저장한다.
 periodic_query는 기존 장치 WebSocket으로 fresh_frame 질의 후 같은 조건 평가·알림 저장을 수행한다.
 APScheduler 3.11.0을 사용하므로 `.venv/bin/pip install -r server/requirements.txt` 후 단일 worker로 재시작한다.
@@ -216,7 +219,7 @@ APScheduler 3.11.0을 사용하므로 `.venv/bin/pip install -r server/requireme
 같은 대화에서2분 안에 “네, 삭제해줘” 또는 “그래, 지워” 순서다. 확인 당시 대상만 제거하며, 전체 삭제는 실행 중인
 감시도 종료한다. 기존 알림·보고 이력과 내부 중복 방지 기록은 보존한다. 서버 재시작·웹 새로고침이 필요하다.
 예: “앞으로 3시간 동안 1번 현장에서 사람이 나타나면 알려줘.” 간격을 명시한 경우만 주기 재관찰이다.
-감시 조건의 외부 OS Push/문자/메일 액션은 제공하지 않는다. E-20의 즉시 SMS 도구는 위 별도 절을 따른다. [J7 통합 검증·운영 가이드](docs/monitor-acceptance.md)에 저장소 검증 결과와 외부 현장 인수의 남은 항목을 구분했다.
+감시 조건의 외부 OS Push/문자/메일 액션은 제공하지 않는다. E-20의 즉시 SMS 도구는 위 별도 절을 따른다. [J7 통합 검증·운영 가이드](monitor-acceptance.md)에 저장소 검증 결과와 외부 현장 인수의 남은 항목을 구분했다.
 
 ## 지능형 상황 분석 (E-05, 보조 기능)
 
@@ -225,7 +228,7 @@ APScheduler 3.11.0을 사용하므로 `.venv/bin/pip install -r server/requireme
 해당 기간에 서버가 수신한 전체 장치 보고·이벤트 조회 → 답변을 입력란 아래에 스트리밍 표시.
 해석한 기간과 자료 건수를 함께 표시하며, 장치의 현재 화면을 묻는 기존 실시간 질의와 독립적으로 동작한다.
 
-LLM 접속 정보는 루트 [config.json](config.json)의 `llm` 객체에서 관리한다(E-06).
+LLM 접속 정보는 루트 [config.json](../config.json)의 `llm` 객체에서 관리한다(E-06).
 현재 기본값은 기존 로컬 서버와 `Qwen3.5-122B`다. 다른 OpenAI 호환 로컬 LLM으로 교체하려면
 `base_url`, `model`과 서버별 옵션을 수정한 뒤 서버를 재시작한다. Python 코드 수정은 필요하지 않다.
 키는 `api_key_env`가 가리키는 서버 환경변수에서만 읽는다. `.env` 자동 로딩은 없으므로 같은 셸에서 설정한 뒤
@@ -304,7 +307,7 @@ node --check web/app.js
 - `47 passed` (2026-10-19 갱신, v0.2.2 질의 좌우 배치 핀 포함).
 - 2026-10-29 E-05: 로컬 LLM 분석용 자동 테스트 25건 추가. 실제 로컬 Qwen에 합성 기록을 전달해 기간 해석·구간 필터·한국어 답변 스트리밍 통합 확인. Chromium 1280/390 폭에서 패널 위치, UTF-8 분할 스트림, 중복 제출 방지, 오류·중지·로그아웃 등 각 19개 검사 통과.
 - 2026-10-29 자동 테스트: `110 passed, 1 warning` (10.48초). E-06 설정, E-07 토큰 발급 및 E-08 상태 전송 주기(JSON→hello_ack→가상 장치)를 포함한 당시 기록이다.
-- **현재 자동 회귀: `654 passed, 1 warning` (2026-11-01, E-25 Agent 의도/SMS 복구·장치 지정 삭제, 34.26초)**. 경고는 기존 Starlette TestClient/httpx deprecation이며 pytest의 LLM은 모의 API다. E-25 신규37건·장치 지정 삭제 회귀3건과 목록 삭제·사진/최근 관찰/설정/프롬프트·SMS·Agent·감시 기존 회귀를 포함한다. 이번 Chromium Agent1280/390 각54건(108)이 통과했다. 기존 사진 큰 창 각23건, 감시 각42건·대시보드5개 크기215건(라이트·다크 각각)의 증거도 유지한다. J7 당시 별도 실제 Qwen+임시 서버+합성 WS 감시 채팅 생성→보고 판정→알림 DB→SSE/DOM, 읽음·웹 종료 중 누적·재개방 보존 증거도 유지한다. 실제 목록 삭제의 Qwen/운영 인수·사진/SMS/Android 연동·Qwen SMS 도구 선택, 운영DB·외부 HTTPS/WSS 인수는 NOT RUN이다. [J7 결과표·운영 절차](docs/monitor-acceptance.md)를 참고한다.
+- **현재 자동 회귀: `654 passed, 1 warning` (2026-11-01, E-25 Agent 의도/SMS 복구·장치 지정 삭제, 34.26초)**. 경고는 기존 Starlette TestClient/httpx deprecation이며 pytest의 LLM은 모의 API다. E-25 신규37건·장치 지정 삭제 회귀3건과 목록 삭제·사진/최근 관찰/설정/프롬프트·SMS·Agent·감시 기존 회귀를 포함한다. 이번 Chromium Agent1280/390 각54건(108)이 통과했다. 기존 사진 큰 창 각23건, 감시 각42건·대시보드5개 크기215건(라이트·다크 각각)의 증거도 유지한다. J7 당시 별도 실제 Qwen+임시 서버+합성 WS 감시 채팅 생성→보고 판정→알림 DB→SSE/DOM, 읽음·웹 종료 중 누적·재개방 보존 증거도 유지한다. 실제 목록 삭제의 Qwen/운영 인수·사진/SMS/Android 연동·Qwen SMS 도구 선택, 운영DB·외부 HTTPS/WSS 인수는 NOT RUN이다. [J7 결과표·운영 절차](monitor-acceptance.md)를 참고한다.
 - 실 네트워크 e2e(uvicorn + CLI WS 클라이언트): 관제 서빙, status 스냅샷 저장·조회, report/event 저장, 커서 페이징, 전체 삭제 후 장치/토큰 보존 확인.
 - 미실행: 실제 스피커 경고음, 외부 Android/카메라/VLM·이동통신·장시간 현장 인수. 큐 이벤트의 event_code 규격 불일치는 수정·재전송 ACK 증거가 아직 없다. 실제 브라우저 검사는 위 합성 장치 범위이며 M5 외부 인수 완료를 뜻하지 않는다.
 

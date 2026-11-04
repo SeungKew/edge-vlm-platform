@@ -1,5 +1,13 @@
 # 진행 기록
 
+## 2026-11-04 — 공개용 README 분리 및 개발 문서 이동
+
+- 공개 배포를 위해 기존 `README.md`(M2 개발 문서)를 `docs/development.md`로 `git mv`하고, 별도로 작성한 공개용 문서를 루트 `README.md`로 이동했다. 코드·API·설정·DB는 변경하지 않았다.
+- `docs/development.md`의 제목과 상단 안내를 개발 문서 기준으로 수정하고, 이동으로 깨지는 상대 링크를 보정했다. `docs/*` 링크는 같은 디렉터리 기준으로, `prompts/*`·`config.json`·`runtime-config.json`은 `../` 경로로 바꿨다. 외부 링크는 유지했다.
+- `AGENTS.md`의 Source of truth에 `docs/development.md`를 추가하고, 루트 `README.md`는 공개용 개요/설치 문서이며 내부 개발 상세는 `docs/development.md`에 둔다는 규칙을 명시했다. 루트 README의 관련 문서 표에도 `docs/development.md` 링크를 추가했다.
+- 검증: 두 문서의 상대 링크 대상 존재 확인, 비밀정보(토큰·실서버 도메인) 미포함 확인, `git diff --check` 통과. pytest/브라우저/Android 검증은 NOT RUN(문서만 변경). 운영 반영·배포 NOT RUN.
+- 남은 공개 정리(별도 작업): `AGENTS.md`/`PROGRESS.md`/`TASKS.md`/`.idea/`/APK·mapping.txt 노출, 하드코딩된 장치 토큰·실서버 도메인, `README_gitlab.md` 템플릿.
+
 ## 2026-11-04 — 라이트모드 콘텐츠 공통 배경 조정
 
 - 사용자 요청에 따라 web/styles.css의 최종 body 배경값만#F3F6FB에서#E2E8F0으로 변경했다(WEB-001/003, NFR-008). 패널 흰색/기존 배경·테두리·그림자, 네이비 헤더, 패널 크기/위치/간격, 다크모드 body 배경#0B1220과 기능은 유지했다. web/index.html의 CSS 캐시 버전만20261104-background1로 갱신했으며 기존 미커밋 변경은 보존했다.
