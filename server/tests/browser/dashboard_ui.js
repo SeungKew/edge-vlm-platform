@@ -168,6 +168,14 @@
     });
     await pollTimeline(); await frame();
     check("timeline preserves records", $("report-rows").children.length === 25);
+    for (const type of ["event", "report"]) {
+      const row = [...$("report-rows").children].find(item => item.children[2].textContent === type);
+      const [time, device, tag, body] = [...row.children].map(cell => cell.getBoundingClientRect());
+      const bounds = row.getBoundingClientRect();
+      check(type + " body uses full timeline width", Math.abs(body.left - device.left) <= 1 && bounds.right - body.right <= 12 && bounds.right - body.right >= 8);
+      check(type + " tag stays at right above body", Math.abs(tag.right - body.right) <= 1 && tag.left >= device.right && body.top >= Math.max(device.bottom, tag.bottom));
+      check(type + " preview keeps three line clamp", getComputedStyle(row.lastElementChild).webkitLineClamp === "3" && body.height <= parseFloat(getComputedStyle(row.lastElementChild).lineHeight) * 3 + 1);
+    }
     check("timeline keyboard detail", (() => {
       $("report-rows").firstChild.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       return $("detail-dialog").open && $("detail-body").textContent.includes("통로");
