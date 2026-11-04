@@ -8,3 +8,13 @@ data/
 *.db-journal
 *.photos/
 pending.jsonl/
+
+.gradle/
+build/
+local.properties
+AndroidApp/.gradle/
+AndroidApp/build/
+AndroidApp/local.properties
+AndroidApp/app/build/
+*.iml
+.DS_Store
