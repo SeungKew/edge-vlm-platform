@@ -107,6 +107,22 @@ def test_analysis_reads_beyond_visible_fifty(setup, llm) -> None:
     assert meta["count"] == 65
 
 
+def test_last_hour_summary_uses_reports_and_events_with_exclusive_end(setup: dict, llm: dict) -> None:
+    # 기간 해석은 모의 응답이며 실제 DB 추출과 요약 입력을 검증한다.
+    llm['period'] = {'start': '2026-10-29T11:00:00+09:00', 'end': '2026-10-29T12:00:00+09:00'}
+    seed_at(setup, '2026-10-29T10:59:59+09:00', '범위 이전')
+    seed_at(setup, '2026-10-29T11:00:00+09:00', '작업자 1명')
+    seed_at(setup, '2026-10-29T11:45:00+09:00', '작업자 3명', 'event')
+    seed_at(setup, '2026-10-29T12:00:00+09:00', '범위 이후')
+    result = events(ask(setup, '1시간 동안 일어난 일을 요약해줘'))
+    assert result[-1]['type'] == 'done'
+    meta = next(event for event in result if event['type'] == 'meta')
+    assert meta['count'] == 2
+    assert (meta['start'], meta['end']) == (llm['period']['start'], llm['period']['end'])
+    data = json.loads(json.loads(llm['requests'][-1].content)['messages'][-1]['content'])
+    assert [record['text'] for record in data['records']] == ['작업자 1명', '작업자 3명']
+
+
 def test_analysis_no_records_skips_answer_call(setup, llm) -> None:
     result = events(ask(setup))
     assert next(event for event in result if event["type"] == "meta")["count"] == 0
@@ -281,3 +297,17 @@ async def test_analysis_concurrent_requests_wait_for_slot(setup, llm) -> None:
     await task
     await stream.aclose()
     assert not service.lock.locked()
+
+
+def test_today_analysis_uses_local_calendar_day(setup: dict, llm: dict) -> None:
+    seed_at(setup, '2026-10-28T14:59:59+00:00', '어제 수신')
+    seed_at(setup, '2026-10-28T15:00:00+00:00', '오늘 자정 수신')
+    seed_at(setup, '2026-10-29T15:00:00+00:00', '내일 수신')
+    result = events(ask(setup, '오늘 특이사항 50자 내로 요약해'))
+    meta = next(item for item in result if item['type'] == 'meta')
+    assert meta['start'] == '2026-10-29T00:00:00+09:00'
+    assert meta['end'] == '2026-10-30T00:00:00+09:00'
+    assert meta['count'] == 1
+    answer_request = json.loads(llm['requests'][-1].content)
+    records = json.loads(answer_request['messages'][-1]['content'])['records']
+    assert [record['text'] for record in records] == ['오늘 자정 수신']

@@ -1,5 +1,152 @@
 # 진행 기록
 
+## 2026-11-09 — 누적 서버·웹 변경 커밋 준비
+
+- 사용자 커밋 요청에 따라 현재 서버/웹 구현과 관련 프롬프트·테스트·문서를 함께 커밋한다. 기존 runtime-config.json의 운영 조정값(confirmations/도구기한/VLM횟수/SMS한도)은 작업 트리에 보존하고, 새 agent_request 프롬프트 경로만 커밋에 포함한다. 별도 docs/design 이미지 원본은 포함하지 않는다. 웹에 실제 사용되는 안내 이미지는 HTML과 함께 포함한다.
+- 기존 최종 검증은 전체1031통과/설정기대불일치6실패(44.18s), 관련175통과이다. 제품 코드를 바꾸지 않아 pytest/UI 검사를 반복하지 않는다. 커밋 대상 파일의 자격증명 패턴/실제 요청 수신번호 포함 여부 및 git diff --check를 확인했다. 실제 운영 적용/외부 인수는 계속 NOT RUN이다.
+
+## 2026-11-09 — 1번 현장 등 명시 대상을 포함한 사람 출현 직접 등록
+
+- 사용자 원문 `앞으로 3시간 동안 1번 현장에서 사람이 나타나면 알려줘`는 기존 직접 형식이 명시 장치 절을 제외해 모델 JSON 경로로 빠졌다. 같은 의미의 대상 명시 요청을 놓친 문제이며 WEB-003, SRV-004/006, E-19/26 보완이다. 결정/영향 시험을 먼저 기록하고 신규12건을12실패로 재현했다. 실제 운영 모델 응답 원문은 확인하지 않았다.
+- 직접 형식에 기간 앞/뒤의 선택적 단일 대상 절을 연결하고 기존 기간/사람 조건/번호·한문장/두문장 처리를 재사용한다. PersonAlert 해석 결과에 원문의 대상 문자열을 포함하고 대상 전체가 실제 등록ID·이름·기존 번호별칭으로 유일하게 일치하는지 먼저 확인한다. 기존 inventory resolver와 원문 대상 검증을 함께 적용한다. 명시 대상은 해당 장치만 사용하며 미등록/모호/복수 대상을 온라인 장치로 대체하지 않는다. 생략한 경우에만 기존 현재연결 전체를 사용한다.
+- 기존 MonitorTools/MonitorService의 기간/방식·인가/발송지원·SMS 단일번호/본문·중복키/한도·부분성공을 유지한다. 일반 native/JSON 경로를 보존하며, 기존 native 회귀의 기본 문장은 `발견되면` 변형으로 바꿔 여전히 native 호출/도구선택/실패/이벤트평가를 검증하도록 했다. 명시 대상 미지원 검사였던2개 회귀는 새 정책에 맞춰 대상이 해석 결과에 보존되는지 검증한다. 기존 시험 삭제/skip 없음.
+- 신규13건: 사용자3시간원문, 대상 절 앞/뒤, 정확한ID/등록이름, SMS1/2문장6건의 모델503 환경에서 실제10800초 단일Job 등록·다른 연결장치 비선택·SMS설정/origin·등록시미발송; 미등록번호/없는이름/미등록ID/복수대상4건·중복이름/번호별칭충돌2건 거절; 등록된 오프라인 일반 감시 대상을 다른 온라인 장치로 바꾸지 않음1건. 기존 대상생략/반복/JSON복구도 함께 검증했다.
+- 최종 `.venv/bin/python -m pytest server/tests/test_person_monitor_targets.py server/tests/test_person_monitor_direct.py server/tests/test_monitor_notify_number.py server/tests/test_monitor_creation_recovery.py server/tests/test_agent_monitor.py server/tests/test_agent_repeat.py -q --tb=short` → **175 passed, 1 warning (1.47s)**. 임시DB·모의LLM/합성소켓만 사용했다.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1031 passed, 6 failed, 1 warning (44.18s)**. 기존 test_llm_config bad값2건·runtime기본값/기존Job2건·SMS한도2건으로 이전 전체 회귀와 동일한 설정 기대 불일치이며 전체통과로 표시하지 않는다. 기존 Starlette/httpx deprecation 경고1건. 로그 `/tmp/edge-vlm-person-target-full.log`. 기존 설정과 미커밋 작업을 보존했다.
+- docs/agent.md·monitor-jobs.md의 대상 명시/생략 안내를 보완하고 git diff --check 통과. **서버 재시작** 후 적용된다. **NOT RUN:** 실제 운영재시작/배포/Job·DB·실제Qwen/Android/VLM/SMS/M5. 웹변경이 없어 JS/Chromium은 NOT RUN. 모의 등록 검증을 실제 감지/현장 인수로 주장하지 않는다.
+
+## 2026-11-09 — 조건 뒤에 번호를 바로 지정한 한 문장 사람 알림
+
+- 사용자 재신고의 한 문장은 앞선 한정 문법이 요구한 첫 `알려줘`가 없어 일반 모델 경로로 빠졌다. WEB-003, SRV-004/006, E-19/26 보완이다. 가상 번호를 사용해 모델503을 강제한6실패/기존형식2통과로 재현했다. 결정과 영향 시험을 먼저 기록했다.
+- `앞으로 N단위 동안 사람이 나타나면 [번호로] 알려줘` 및 기존 `…알려줘. 번호로 알려줘`를 동일한 직접등록 문법으로 받는다. 첫 알려줘는 번호 앞에서만 선택적으로 허용하며 마지막 알림 명령·전체 문장 일치를 유지한다. 기존 기간/단일번호 정규화·현재 연결 전체·권한/발송지원·요청키·도구한도·event_driven/확인횟수 정책은 변경하지 않았다. 부정/인용/복합/다중번호는 그대로 제외한다.
+- 신규19건: 한문장 국내/국제정중형/번호공백×연결1/2대6건, 제외문장의 한문장형11건, 같은turn재시도/다시해줘2건. 기존20건과 함께39건이며 모델 장애를 강제해도600초 Job/번호/기본설정·origin과 모델호출없음·등록시미발송을 검증했다. 기존 시험 삭제/skip 없음.
+- 최종 `.venv/bin/python -m pytest server/tests/test_person_monitor_direct.py server/tests/test_monitor_notify_number.py server/tests/test_monitor_creation_recovery.py server/tests/test_agent_monitor.py server/tests/test_agent_repeat.py -q --tb=short` → **162 passed, 1 warning (1.32s)**. 기존 Starlette/httpx deprecation 경고다. 모의 모델·임시DB·합성소켓만 사용했다. docs/agent.md·monitor-jobs.md를 보완하고 git diff --check 통과.
+- **NOT RUN:** 전체pytest(독립 한정 문법 변경으로 관련 회귀 선택, 앞선999통과/6실패를 이번 결과로 재사용하지 않음), JS/Chromium(웹변경없음), 실제모델/운영재시작·Job/DB·실제Android/VLM/SMS/M5. 적용에는 **서버 재시작**이 필요하다. 사용자설정과 기존 미커밋작업은 보존했다.
+
+## 2026-11-09 — 명확한 사람 출현 알림의 직접 등록·partial 오류 표시 수정
+
+- 사용자가 같은10분 사람 출현+번호 알림 문장에서 생성 인자 확인 불가·부분답변이 계속 표시되는 증거를 제공했다. 이 메시지는 기존 CreateJobArgs JSON 검증 실패 분기이며, 실제 운영 모델이 어느 필드/형식으로 실패했는지는 미확인이다. 앞선 복구도 모델이 완전한 JSON을 반환한다는 가정에 의존했다. 추가로 웹이 partial=false라도 안내 본문이 있으면 부분답변으로 덮어쓰는 조건을 확인했다. 관련 E-19/26/27, WEB-003, SRV-004/006, NFR-002/007/008/011이다.
+- 구현 전에 보완 결정/영향 시험을 기록했다. 원문 전체가 `앞으로 N시간/분/초 동안 사람이 나타나면 알려줘`와 선택적 단일 번호 알림인 경우만 fullmatch로 식별하고, 서버가 지정 기간·사람 존재 조건·번호와 기존 생략 정책의 SMS 본문을 구성한다. 모델 목록/완성 API를 호출하지 않고 현재 연결 장치 스냅샷에 기존 SMS등록 사전검증/MonitorTools/MonitorService를 적용한다. 기존 Agent 설정·인가 검증은 유지한다. origin=server_request로 구별하고 생성시 문자를 즉시 보내지 않는다.
+- 부정/인용/추가조건·행위/명시 장치·주기/다른 조건/여러 번호/잘못된 번호는 한정 경로에 포함하지 않는다. 일반 native/JSON 해석 경로를 유지하고 기존 모델 복구 회귀의 입력만 `발견되면` 변형으로 바꿔 여전히 일반 경로를 검증하도록 했다. 해당 원문은 기간·번호를 다시 모델에 추출하도록 요구하지 않는다. 일반 JSON 검증 실패 안내도 사용자 입력 부족을 단정하지 않고 모델 반환 형식 오류로 표시한다.
+- 기간/장치별 요청키/소유권·현재 인가/발송 지원·도구/전체/개별기한·기본 event_driven/확인횟수/cooldown·부분등록 영수증을 보존했다. 원문 전체를 일반 자연어 정규식 해석기로 대체하지 않는다. 기존 런타임 설정·미커밋작업을 보존하고 새 API/DB/WS/외부 구현체는 추가하지 않았다.
+- 웹 error 상태는 서버 update.partial===true에만 부분답변 표시를 사용한다. 실패 설명 delta가 있어도 partial=false는 분석 실패로 표시한다. 기존 실제 부분 결과와 내용은 보존하며 JS 캐시를20261109-direct-monitor1로 갱신했다.
+- TDD: 최초 신규8건을8실패로 재현했다. 최종 신규Python20건은 모델503을 강제로 반환하는 환경에서 연결1/2대 실제Job/SMS액션·기간600초/운영확인횟수 저장·모델호출없음/생성시미발송, 표현변형/같은turn 중복방지, 연결0대/미지원/도구한도/기간초과,11종 제외 문장·다시해줘의 새등록을 검증한다. 기존 통합 알림/SMS 시험은 서버 직접등록 후 합성 judge를 사용하여 알림→각장치 태그포함sms_send까지 검증했다. 기존 시험 삭제/skip 없음.
+- 집중 `.venv/bin/python -m pytest server/tests/test_person_monitor_direct.py server/tests/test_monitor_notify_number.py server/tests/test_monitor_creation_recovery.py server/tests/test_agent_monitor.py server/tests/test_agent_repeat.py -q --tb=short` → **143 passed, 1 warning (1.33s)**. 직후 테스트의 datetime import 위치만 정리했으며 전체 회귀에 포함됐다.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py` → **1280/390 각각72 passed, failures=[] (144검사)**. 등록실패 설명delta+partial=false 신규 회귀를 추가했고 기존 partial=true 표시도 보존됐다. node --check web/app.js 및 server/tests/browser/agent_ui.js, git diff --check 통과. 로그 `/tmp/edge-vlm-direct-monitor-ui.log`.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **999 passed, 6 failed, 1 warning (44.41s)**. 기존 test_llm_config bad값2건·runtime기본값/기존Job2건·SMS한도2건으로 직전회귀와 동일하며 전체통과로 표시하지 않는다. 기존 Starlette/httpx deprecation 경고1건이다. 로그 `/tmp/edge-vlm-direct-monitor-full.log`. 검증은 임시DB·모의LLM/합성소켓만 사용했다.
+- docs/agent.md·monitor-jobs.md에 한정 형식/원문 검증/기본 동작을 기록했다. 적용은 **서버 재시작 및 웹 새로고침**이다. **NOT RUN:** 운영재시작/배포/Job·운영DB/실제Qwen·Android/VLM/SMS/M5. 명확한 해당 형식의 등록은 모델 오류를 강제한 합성 시험에서도 모델 API 없이 성공했으며, 이를 실제 단말 감지/수신 증거로 주장하지 않는다. 다크 검사는 NOT RUN(스타일/레이아웃 변경 없음).
+
+## 2026-11-09 — 생성 도구를 무시한 일반 답변 종료 복구 (E-19/E-26)
+
+- 사용자가 같은10분 조건부SMS 요청에 MONITOR_CHANGE_NOT_EXECUTED·미등록/부분답변이 계속 표시되는 증거를 제공했다. 이 문구는 서버가 create_monitor_job을 지정했지만 모델이 도구 호출 없이 일반 답변으로 종료한 분기다. 앞선 수정/테스트는 올바른 native 호출만 반환해 이 누락 경로를 놓쳤다. 실제 운영 모델의 반환 원문·배포 상태는 확인하지 않았으며 같은 제어 흐름을 합성 응답으로 재현했다. 관련 WEB-003, SRV-004/006, E-19/26/27, NFR-002/007/011이다.
+- 구현 전에 보완 결정/영향 시험을 기록했다. 생성 의도·서버 대상이 확인되고 create 도구 지정에도 텍스트 종료가 반환되면 원문·확정 대상·기준시각·시간대·기존 생성 스키마만으로 JSON 인자를 요청당1회 추출한다. 모델의 이전 답변/장치목록/관찰 자료를 입력하지 않는다. JSON/종결/대상 검증 후 기존 execute_managed→SMS등록 사전검증→MonitorTools/MonitorService로 등록한다. native tool_call을 꾸미지 않고 sources.origin=server_recovery와 로그로 구별한다.
+- 기존 전체/개별LLM/도구기한·입력/반복/도구한도를 공유한다. 원문 기간/간격·수신번호/인용본문·발송장치/지원·소유권·장치별 요청키 검증을 유지한다. 미등록 대상만 처리하고 일부 성공 후 오류는 실제 영수증/미등록대상을 보존한다. 등록시 SMS를 즉시 보내지 않는다. 등록0건이고 get_devices만 조회한 경우 partial=false와 구체적인 사유를 표시한다. 실제 확보한 관찰/등록 결과의 부분답변은 보존한다. 새 API/WS/DB/웹변경은 없다.
+- TDD: 최초11건을11실패로 재현했다. 최종 신규22건은 텍스트단독/장치목록후 종료·장치1/2대·이미 일부등록/동일turn재시도, 원문전용입력·origin·등록시미발송, 불량JSON/기간·번호·대상·발송장치/인용본문·액션누락/빈조건 차단, 반복/도구/입력한도·잘린응답·권한철회·SMS미지원·부분등록, 부정/인용/설명 비복구를 검증했다. 최종 `.venv/bin/python -m pytest server/tests/test_monitor_creation_recovery.py -q --tb=short` → **22 passed, 1 warning (0.39s)**. 인용 입력은 실제 따옴표로 정정해 검증했다. 기존 시험 삭제/skip 없음.
+- 집중 `.venv/bin/python -m pytest server/tests/test_monitor_creation_recovery.py server/tests/test_agent.py server/tests/test_agent_monitor.py server/tests/test_agent_multistep.py server/tests/test_agent_language.py server/tests/test_agent_history_summary.py server/tests/test_agent_repeat.py server/tests/test_agent_sms.py server/tests/test_sms.py server/tests/test_monitor_notify_number.py server/tests/test_monitor_sms.py -q --tb=short` → **382 passed, 2 failed, 1 warning (4.87s)**. 실패2건은 기존 SMS한도9/23과 시험기대5/20의 불일치다. 로그 `/tmp/edge-vlm-create-recovery-focused.log`.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **979 passed, 6 failed, 1 warning (44.46s)**. 기존 test_llm_config bad값2건·runtime기본값/기존Job2건·SMS한도2건으로 직전회귀와 동일하다. 사용자설정/미커밋작업은 보존했으며 전체통과로 표시하지 않는다. 로그 `/tmp/edge-vlm-create-recovery-full.log`. 기존 Starlette/httpx deprecation 경고1건이다. 모의LLM·임시DB/합성소켓만 사용했다. git diff --check 통과.
+- 적용: **서버 재시작 후 새 질의**. docs/agent.md에 복구 경로/제약을 기록했다. **NOT RUN:** 실제 운영 모델의native/JSON호환(현재실행환경의 설정키 미설정 여부만 확인, 값출력없음), 운영재시작/배포/Job/DB·실제Android/SMS·VLM/M5. 웹변경이 없어 JS/Chromium은 NOT RUN. 모의등록 통과를 실제 운영 성공으로 주장하지 않는다.
+
+## 2026-11-09 — 다시 해줘/다시 해로 직전 질의 반복 (E-27 보완)
+
+- 사용자 요청으로 같은 관리자 세션·conversation_id의 직전 사용자 질의를 반복 실행한다(WEB-003, SRV-004/006, NFR-002/007/011). 구현 전에 E-27 보완에 원문1건의 제한적 메모리 보관·실행/검증 정책과 영향 시험을 기록했다. 사용자 반복 요청은 이 기능의 구현/원문 일시 보관을 승인하며 일반 대화 전체 저장은 추가하지 않는다.
+- 기존 MonitorContext에 repr에서 제외한 last_prompt1건을 추가했다. 기존 세션 해시+대화ID 격리,30분 비활성 만료/128대화 상한을 그대로 사용한다. 인가 재검증과 공용 실행 lock 획득 후 단독 `다시 해줘`/`다시 해`/정중형을 원래 질의로 확장하며 반복 토큰은 이전 질의를 덮어쓰지 않는다. 새 질의는 대상을 교체한다. 원래 request는 model_copy로 보존하며 모델 답변/관찰/도구 결과는 반복 지시로 보관하지 않는다.
+- 현재 요청 시각과 timezone에서 상대 기간/오늘·어제 경계를 계산하고 대상·접속 상태/서비스 권한을 다시 검증한다. 새 turn은 새 실행, 같은 turn은 기존 SMS/감시 원장 중복 방지를 따른다. SMS unknown 재발송 차단과 감시 삭제 미리보기/확인을 유지하며 조회/감시/SMS에 별도 우회 실행기를 추가하지 않았다. 새로운 API/DB/WS/웹자산 변경은 없다.
+- 이전 질의가 없거나 새 대화/세션·만료·상한초과/재시작이면 이전 질의 없음을 안내하고 모델/장치 호출을 하지 않는다. 기존 웹의 대화 지우기/새로고침/로그아웃은 새 conversation_id를 사용한다. 부정/인용/추가 조건·감시 재개 문장은 단독 반복으로 확장하지 않는다. 프롬프트와 docs/agent.md의 제한적 메모리/확장 정책을 보완했다. 기존 미커밋 작업·사용자 런타임 설정은 보존했다.
+- TDD: 최초 신규15건 중11 failed/4 passed로 원문 확장/세션격리/원장 검증 부재를 재현했다. 최종 신규19건으로 반복4형식/연속 반복·최신 원문 교체, 새대화/새세션/TTL/대화ID 없음·상한, 부정/인용/추가조건/재개 비확장, SMS sent 명시 재발송/unknown 차단·같은turn 중복방지, 상대이력 시각 재계산, 감시 새turn등록/같은turn 재시도, 삭제 재요청의 확인 보존, 실제 REST/SSE 반복 흐름을 검증했다. 기존 시험 삭제/skip 없음.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_agent_repeat.py server/tests/test_agent.py server/tests/test_agent_monitor.py server/tests/test_agent_multistep.py server/tests/test_agent_language.py server/tests/test_agent_history_summary.py server/tests/test_agent_sms.py server/tests/test_sms.py server/tests/test_monitor_notify_number.py server/tests/test_monitor_sms.py -q --tb=short` → **360 passed, 2 failed, 1 warning (4.66s)**. 실패2건은 기존 SMS한도9/23과 기대5/20의 불일치다. 로그 `/tmp/edge-vlm-repeat-focused.log`.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **957 passed, 6 failed, 1 warning (44.39s)**. 기존 test_llm_config bad값2건·runtime기본값/기존Job2건·SMS한도2건으로 직전회귀와 동일하며 전체통과로 표시하지 않는다. 로그 `/tmp/edge-vlm-repeat-full.log`. sandbox 밖에서 임시DB/모의LLM·합성소켓만 사용했다. 기존 Starlette/httpx deprecation 경고1건. git diff --check 통과.
+- 적용에는 **서버 재시작**이 필요하다. **NOT RUN:** 실제모델/운영재시작·배포/운영DB·실제SMS/Android/VLM/M5. 웹변경이 없어 JS/Chromium은 NOT RUN이며 REST/SSE 테스트로 기존 conversation_id 전달을 검증했다. 직전 질의가 포함된 전체 대화를 DB/로그/출처에 새로 기록하지 않는다.
+
+## 2026-11-09 — 촬영 시각을 로컬 시간으로 표시 (E-13/E-34)
+
+- 사용자 신고를 확인한 결과 웹 Agent 조회 근거는 서울 시간 변환을 하지만 서버가 붙이는 촬영/최신 관찰/부분 답변과 상세 팝업 capture_timestamp는 ISO 원문을 출력했다. 관련 WEB-003, SRV-004/006, E-13/34의 기존 요청 timezone 정책에 맞춰 표시를 보완했다. 결정과 영향 시험을 먼저 기록했다.
+- Agent 답변의 촬영/최신 관찰·같은 근거의 수신/조회 기간·부분 답변 시각을 요청 timezone으로 변환하고 날짜·UTC오프셋·IANA 이름을 표기한다. 웹의 기존 요청 Asia/Seoul은 유지하므로 UTC00:30→서울09:30이다. 누락/invalid/naive 촬영 시각은 미확인으로 표시한다. 원본 sources·DB/wire 시각과 촬영/수신 구별·같은 프레임 판정은 보존한다. 모델이 생성한 자유 본문을 문자열 치환하지 않는다.
+- 웹 상세 팝업의 capture_timestamp는 기존 fmtDT의 브라우저 로컬 형식을 사용한다. 원본 JSON 보기/기타 payload 필드는 보존하고 JS 캐시 버전을20261109-local-time1로 갱신했다. 기존 미커밋 작업과 사용자 런타임 설정을 보존했다.
+- TDD: 신규6건을 먼저6실패로 재현했다. 서울/뉴욕 날짜 경계의 정상·부분 답변, 원본 출처 보존, 누락/invalid/naive 시각, 합성 API의 요청 timezone 전달을 검증했다. 기존 ISO 본문 기대2건은 로컬 표시 기대와 비교하도록 보완했다. 기존 시험 삭제/skip 없음.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_agent_display_time.py server/tests/test_agent.py server/tests/test_agent_multistep.py server/tests/test_agent_history_summary.py server/tests/test_agent_current_target.py -q --tb=short` → **152 passed, 1 warning (1.65s)**. 실제 SDK 모의 응답/임시DB·합성 소켓을 사용했다.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py` → **1280/390 각각71 passed, failures=[] (142검사)**. 상세 시각 UTC원문 비노출·fmtDT 변환 회귀1건 추가, 데스크톱 focused 캡처 검토. node --check web/app.js와 server/tests/browser/agent_ui.js 및 git diff --check 통과. 로그 `/tmp/edge-vlm-local-time-ui.log`.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **938 passed, 6 failed, 1 warning (43.35s)**. 기존 test_llm_config bad값2건/runtime기본값·기존Job2건/SMS한도2건의 설정 기대 불일치로 직전회귀와 동일하다. 사용자 설정은 변경하지 않았고 전체통과로 표시하지 않는다. 로그 `/tmp/edge-vlm-local-time-full.log`. 경고는 기존 Starlette/httpx deprecation이다.
+- 적용: **서버 재시작 및 웹 새로고침**. **NOT RUN:** 운영재시작/배포·운영DB/사용자브라우저·실제모델/Android/VLM/SMS/M5. 다크모드 검사는 NOT RUN(레이아웃/스타일 변경 없음). docs/agent.md에 표시/원본 구분을 기록했다.
+
+## 2026-11-09 — 전화번호로 알려줘 조건부 SMS와 장치 생략 시 연결 장치 전체 감시
+
+- 사용자가 보고한10분 감시+전화번호 알림 요청은 감시 의도 create로 인식했으나 SMS 판별의 문자/SMS·보내기 동사 요구로 SMS가 누락되고 감시 장치도 없어서 생성 도구를 지정하지 못했다. 가상 번호 원문으로 판별·등록·도구 지정 실패를6 failed/5 passed로 재현했다. 관련 E-19/26/27, WEB-003, SRV-004/006, NFR-002/007/011이다. 구현 전에 보완 결정/영향 시험을 기록했으며 실제 수신번호/본문은 기록하지 않는다.
+- 후속 사용자 명시 지시: 감시 장치 생략 시 현재 연결된 모든 장치가 대상이다. 최초 대상 확인 시점 온라인 목록을 고정해 기존 create_monitor_job을 각장치에 지정한다. 완료한 장치를 제외한 다음 대상의 device_id enum으로 도구 선택을 유지한다. 등록 키를 turn+device별로 구분하고 SMS 등록 사전검증에도 같은 키를 사용한다. 새 접속은 대상에 추가하지 않고 명시한 대상은 다른 장치로 대체하지 않는다. DB 스키마/공개API/WS 변경은 없다.
+- 조건부 전화번호 알림 표현도 기존 SMS 요청으로 인식한다. 단순 연락처·웹 알림·부정/설명/인용은 새 SMS 권한이 아니며 기존 단일 번호·본문/발송 장치 검증을 유지한다. 본문 생략은 기존 모델의 장치/조건 기반 작성, 별도 발송 장치 미지정은 각 감시 장치로 발송한다. 등록 때 즉시 발송하지 않으며 기존 event_driven 기본값·확인횟수/cooldown·sms_v1 지원/한도/중복 방지를 유지한다.
+- 일부만 등록되면 영수증과 미등록 장치를 표시하며 도구 한도/오류로 종료되어도 partial과 누락 대상을 보존한다. 연결 장치가 없으면 구체적인 연결 안내를 제공한다. Agent/의미 해석 프롬프트와 docs/agent.md·monitor-jobs.md를 갱신했다. 사용자 런타임 설정과 기존 미커밋 변경은 보존했다.
+- 신규17건: 전화번호 알림 변형3종/비SMS5종, 연결1·2대 실제 Job/SMS 액션 저장→합성 보고→감시 알림→각장치 태그 포함sms_send, 오프라인 제외/주기 미생성/등록시 미발송, 대상목록 고정·명시대상·같은키 중복방지, 연결0대/액션누락/다중번호/잘못된번호/대상 차단, 도구한도 부분 등록을 검증했다. 기존 장치 미지정 거절 회귀2건은 신규 사용자 정책에 맞춰 연결 장치가 없는 경우의 거절로 보완했다. 기존 시험 삭제/skip 없음. 개발중 집중166건 통과, 최종 신규17건 통과.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_monitor_notify_number.py server/tests/test_agent.py server/tests/test_agent_multistep.py server/tests/test_agent_language.py server/tests/test_agent_monitor.py server/tests/test_agent_current_target.py server/tests/test_agent_sms.py server/tests/test_sms.py server/tests/test_monitor_sms.py server/tests/test_agent_history_summary.py -q --tb=short` → **370 passed, 2 failed, 1 warning (4.44s)**. 실패2건은 기존 SMS한도9/23과 시험기대5/20 불일치다. 로그 `/tmp/edge-vlm-notify-focused.log`.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **932 passed, 6 failed, 1 warning (44.65s)**. 기존 test_llm_config의bad값2건·runtime기본값/기존Job2건·SMS한도2건이며 직전 전체회귀와 같은 설정 기대 불일치다. 전체통과로 표시하지 않는다. 로그 `/tmp/edge-vlm-notify-full.log`. 기존 Starlette/httpx deprecation 경고1건. 최초 sandbox 재현이 TestClient에서 대기해 해당 프로세스만 정리하고 sandbox 밖에서 임시DB/모의LLM/합성소켓으로 검증했다. git diff --check 통과.
+- 적용은 **서버 재시작 후 새 요청부터**다. **NOT RUN:** 실제 로컬 모델의 문장 이해/도구 선택·운영 재시작/배포/Job등록·운영DB·실제 SMS/Android/VLM/M5. 웹자산 변경이 없어 JS/Chromium은 NOT RUN. 모의 통과를 실제 문자 수신 증거로 주장하지 않는다.
+
+## 2026-11-06 — SMS 발신 태그 추가 (E-20/E-26 보완)
+
+- 사용자 요청으로 즉시/감시 SMS의 공통 SmsService 전송 본문 앞에 `[AI 현장눈 알림] `을 추가했다(SRV-004/006). 관련 E-20/26과 SMS 계약을 확인하고 구현 전에 보완 결정·영향 시험을 기록했다. 동일 태그로 시작하는 본문은 중복 추가하지 않는다. 저장된 사용자 본문/감시 액션·기존 요청키/미확인 중복 차단은 보존하며 기존 요청 재조회는 재전송하지 않는다. 새 wire 필드/타입·DB 변경이나 Android 변경은 없다.
+- wire의500자 한도는 태그 포함으로 검증한다. 초과하면 INVALID_ARGUMENT과 한국어 안내로 거절하며 본문 절단/원장 생성/전송을 하지 않는다. 기존 사용자 설정과 다른 미커밋 변경을 보존했다. SMS 프로토콜 문서에 서버 태그 정책을 반영했다.
+- TDD: 일반 본문/500자 경계의 태그 누락·초과 미전송 실패를 먼저3 failed/1 passed로 확인했다. 신규4건으로 태그 추가·중복 방지·원문 원장 보존·같은 요청 재조회·500자 경계/초과 미전송을 검증하고 기존 감시 통합4건의 실제 sms_send 본문 기대를 갱신했다.
+- 집중 `.venv/bin/python -m pytest server/tests/test_sms.py server/tests/test_agent_sms.py server/tests/test_monitor_sms.py -q --tb=short` → **109 passed, 2 failed, 1 warning (2.23s)**. 실패2건은 기존 사용자 SMS한도9/23과 시험기대5/20의 불일치다. 최초 sandbox 실행이 TestClient에서 대기해 해당 프로세스만 종료하고 sandbox 밖에서 임시DB/합성 소켓으로 검증했다.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **915 passed, 6 failed, 1 warning (43.74s)**. 실패는 기존 기록과 같은 test_llm_config.py의bad값2건·runtime기본값/기존Job2건·SMS한도2건이다. 기존 설정을 변경하거나 시험을 삭제/skip하지 않았다. 전체통과로 표시하지 않는다. 로그: `/tmp/edge-vlm-sms-tag-pytest.log`. 기존 Starlette/httpx deprecation 경고1건. git diff --check 통과.
+- 적용에는 **서버 재시작**이 필요하다. **NOT RUN:** 운영 재시작/배포·운영DB, 실제 Android/SIM 발송·외부 인수/M5, 실제 LLM. 웹 변경이 없어 JS/Chromium 검사는 NOT RUN이다.
+
+## 2026-11-04 — ‘발생한 내역 정리’ 누락 및 구조화된 이력 조회 복구
+
+- 사용자 원문 ‘2시간 동안 발생한 내역 정리해줘’도 근거 없음으로 끝났다. 앞선 수정의 ‘요약’ 전용 진입 조건과 ‘일’ 중심 전체문장 규칙이 같은 의미의 ‘발생한 내역 정리’를 누락한 원인이다. E-34 보완과 영향 시험을 코드 전에 기록했다. WEB-003, SRV-004/006, NFR-002/007/011 관련이다.
+- calendar_period의 빠른 경로에 내역/기록/사건/상황/변화·요약/정리·정중한 종결 표현을 보완하고 Agent의 요약 단독 진입 조건을 제거했다. 기존 좁은 형식에 맞지 않는 과거 조회가 모델의 도구 없는 응답 또는 장치 목록 조회 후 종료로 끝나면, 기존 E-27 의미 해석의 선택적history_query를 사용해 서버 선조회로 복구한다. 서버 조회 부분은 공유 내부 함수로 추출해 동일한 인증/기간/건수·도구/시간/입력 한도를 두 경로에 적용한다.
+- history_query는 오프셋 포함 시작/종료·대상 명시 여부를 구조화하고 역전/31일초과/미래 범위·감시/SMS/변경·확인/설명과 혼합된 해석을 거절한다. 명시 장치는 실제 원문/등록 목록과 대조하고 잘못된 대상은 실제 목록으로 되묻는다. 미등록 장치를 유일한 온라인 장치로 대체하지 않는다. 오늘/어제는 E-29의 서버 경계를 우선한다. 의미 해석은 원문·등록 목록·요청 시작 시각과 IANA 시간대만 사용하며 관찰 자료/모델 답변은 의도 해석에 넣지 않는다. 기존 최대1회 해석과 남은 반복·전체기한을 지킨다.
+- 실제 보고/이벤트 결과와 원문을 최종 요약 입력으로 제공하고, 이전의 근거 없는 모델 응답·장치목록 도구 대화 대신 검증된 자료로 요약을 생성한다. 실제 sources는 보존하며 모델 native 호출을 꾸미지 않고 origin=server_history를 유지한다. 본문/출처/안전 안내 정책, 추가 도구 차단, 기존 write/SMS·WS/DB 정책은 유지한다. 새 공개API/도구/의존성·웹변경은 없고 사용자 런타임 설정과 기존 미커밋 변경을 보존했다.
+- TDD: 두 시간 원문·변형3건과 규칙 밖 ‘지난 두 시간 사이 어떤 변화가 있었는지 간추려 줄래?’의 도구 없는 종료/목록 후 종료2건을 먼저 **5 failed**로 재현했다. 신규23건은 실제10~12시 보고·이벤트/경계·모델입력, 규칙 밖 구조화 복구·해석1회·원문/기준시각/시간대 전달, 의도혼합/역전/미래/naive/31일초과/미등록/잘못된장치/잘못된JSON, 부정/미래/인용/복합 비복구, 소진 도구한도·빈 자료·오늘 경계 보존을 검증한다. 기존 시험 삭제/skip 없음.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_agent_history_summary.py server/tests/test_agent.py server/tests/test_calendar_period.py server/tests/test_agent_multistep.py server/tests/test_agent_language.py server/tests/test_agent_monitor.py server/tests/test_agent_current_target.py server/tests/test_monitor_sms.py server/tests/test_analysis.py -q --tb=short` → **349 passed, 1 warning (6.49s)**. 임시/메모리DB·모의LLM으로 검증했으며 실제 모델의 자연어 이해·답변 성공 증거로 표시하지 않는다.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **911 passed, 6 failed, 1 warning (44.38s)**. 실패는 이전 두 최종회귀와 같은 LLM설정 bad값2건·runtime기본값/기존Job보존2건·SMS시간당/일일한도2건이다. 사용자 설정1/8/4/9·23과 기존 시험기대2/5/2/5·20의 불일치를 보존했다. 전체 통과로 표시하지 않으며 이전 임시 복사본860통과를 이번917건 결과로 재사용하지 않았다. 기존 Starlette/httpx deprecation 경고1건이다.
+- docs/agent.md와 점검보고서에 후속 복구 범위를 기록했다. 프롬프트 로딩/변수 검증 및 git diff --check 통과. 최종검사 후 기록만 갱신하며 테스트를 반복하지 않는다. **NOT RUN:** 실제Qwen의 의미해석/최종요약·운영재시작/배포/브라우저·운영DB, Android/VLM/SMS·M5. 웹자산 변경이 없어 Chromium/JS검사는 NOT RUN. **서버 재시작 후 새 질문부터 적용**된다.
+
+## 2026-11-04 — 실제 원문의 조회 도구 없는 정상 종료 수정 (E-34 보완)
+
+- 사용자가 ‘1시간 동안 있었던 일 요약해줘’에 ‘조회 도구에서 확인한 근거가 없습니다. 장치와 조회 기간을 구체적으로 입력해 주세요.’가 분석 완료로 표시되는 실제 실패를 제공했다. 기존 회귀는 모델이 올바른 이력 도구를 선택한 뒤의 조회/범위만 검증해 이 경로를 놓쳤다. 프롬프트 지시만으로 조회를 보장하지 못하므로 E-34 보완/영향 시험을 코드 전에 기록했다. 관련 WEB-003, SRV-004/006, NFR-002/007/011이다.
+- calendar_period.explicit_recent_summary는 문장 전체가 명확한 직전 시간/분/초의 순수 과거 요약인 좁은 경우만 식별한다. 숫자/한·두·세·네·반 표현, 요청 시작 시각·시간대와 UTC 기준 경과 시간 계산을 사용한다. 자정·DST를 반영하고31일 범위를 넘기지 않는다. 부정/복합/미래/설명/인용 본문/특정 날짜·시각/모호한 요청은 기존 자율 루프를 유지하며 일반 자연어 해석기를 교체하지 않는다.
+- Agent는 해당 순수 요청의 등록된ID/이름/현장 번호 또는 기존 정책의 유일한 온라인 장치를 확인하고 AgentTools로 report/event를 각최대200건 선조회한다. 실제 조회 결과와 원문을 question/server_history_results의 단일user JSON으로 제공해 모델에 요약만 요청한다. 모델 native tool_call로 꾸미지 않고 origin=server_history 로그로 구별한다. tool_choice=none 및 실행 전 검사로 추가 VLM/감시/SMS 실행을 차단한다. 복수 후보는 실제 목록으로 장치 지정을 요청하며 명시한 오프라인 장치의 과거 이력도 조회한다. 실제 빈 조회는 기록 없음으로 끝내고 도구 미실행과 구별한다.
+- 기존 인증을 조회 전후 재검증하고 장치 확인/보고/이벤트를 도구 횟수에 포함한다. 전체·개별기한·입력크기·조회기간/200건·잘림/partial/출처를 유지한다. 이미 확보한 자료의 장애 시 부분 답변과 권한 철회 시 추가 자료 비공개 정책도 유지한다. 새 API/WS/DB/외부서비스/설정·웹변경은 없으며 기존 미커밋 변경과 사용자 런타임 설정은 보존했다.
+- TDD: 사용자 원문·유사 표현3건의 모델 텍스트 단독 종료, 빈 기록, 복수 장치 선택 누락을 먼저 **5 failed**로 재현했다. 신규34건은 실제 보고/이벤트 [시작,종료) 조회·단일모델요약, 빈 자료/실제목록 선택, 명시ID/별칭/이름의 오프라인 대상 보존, 추가VLM/SMS/감시 거절, 도구·입력한도·권한철회,10종 제외 문장, 자정/DST·요청시각 고정·201건잘림·미등록/중복이름을 검증한다. 기존 한 시간 회귀1건은 모델 도구 호출을 미리 정한 대신 서버 조회와 텍스트 단독 모델을 검증하도록 보완했다. DST 시험의 fold 시각은 UTC로 비교하도록 수정했다. 기존 시험 삭제/skip 없음.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_agent_history_summary.py server/tests/test_agent.py server/tests/test_calendar_period.py server/tests/test_agent_multistep.py server/tests/test_agent_language.py server/tests/test_agent_monitor.py server/tests/test_agent_current_target.py server/tests/test_monitor_sms.py server/tests/test_analysis.py -q --tb=short` → **326 passed, 1 warning (6.19s)**. 임시/메모리DB·모의LLM만 사용했다.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **888 passed, 6 failed, 1 warning (43.31s)**. 실패6건은 바로 앞 E-34 최종회귀와 같은 test_llm_config.py의bad값2건, runtime기본값/기존Job보존2건, SMS시간당/일일한도2건이다. 현재사용자설정1/8/4/9·23과 시험기대2/5/2/5·20의 기존 불일치를 보존했다. 새 회귀 실패는 없으나 전체통과로 표시하지 않는다. 앞선 별도기본값복사본860통과는 이전수정의 결과이며 이번894건의 전체통과로 재사용하지 않았다. 경고는 기존Starlette/httpx deprecation이다.
+- docs/agent.md와 점검보고서의 후속 상태를 갱신하고 git diff --check 통과. 최종검사 후 기록만 갱신하며 테스트를 반복하지 않는다. **NOT RUN:** 실제로컬Qwen의 최종요약/서버호환(현재실행환경의 설정키 미설정, 값출력 없음), 운영 서버재시작/배포·DB/브라우저, Android/VLM/SIM/SMS·M5. 웹자산 변경이 없으므로 JS/Chromium은 NOT RUN. 적용에는 **서버 재시작**이 필요하다.
+
+## 2026-11-04 — 프롬프트 점검 결과 수정 (E-34)
+
+- 사용자가 전반 점검 결과의 수정을 요청해 E-34와 영향 시험을 코드 전에 기록했다. WEB-003, SRV-004/006, NFR-002/007/008/011, E-05/09/11/12/20/21/27/29/30 보완이다. 기존 미커밋 변경과 runtime-config.json의 사용자 설정을 보존했다. 새 API/WS/DB/외부 구성요소/의존성을 추가하지 않았다.
+- prompts5종을 패치했다. Agent의 서울 고정 날짜 지침을 요청 timezone으로 통일하고 날짜/경과 기간·고정 예시·과거 보고/이벤트 조회/미래 감시·수신/촬영 시각·기록 식별 기준을 명확히 했다. 일반 조회/즉시SMS/조건부SMS 장치 선택, 사진 파일과 VLM 텍스트·이전 대화 미전달 경계, 감시 동작/기간·인용/불확실성 중복을 정리했다. agent_request의 monitor_action/기간·종료/주기/SMS/삭제범위/확인/null 기준과 평가기의 observation.text 직접 인용·문자열enum·한국어 reason/길이·JSON 단독 출력도 보완했다. 정의되지 않은 주 시작 요일 같은 새 기본값은 만들지 않는다.
+- Agent 본문에서 기록별 수신/촬영 시각 행을 제거하고 장치·기간·건수·최신 촬영 시각·실패/독립성·안전 비보장 안내는 유지했다. 실제 sources.observations는 전부 보존하고, 웹의 기본 접힌 ‘조회 근거’를 펼쳐 전체 기록별 메타데이터를 확인한다. textContent로 기록ID/시각을 렌더링하고 JS 캐시 버전을20261104-prompt-audit1로 갱신했다. 별도 CSS 변경은 없다. 기존 감시/SMS 영수증과 장애 시 최대20건 원문 부분 답변은 유지하며 모델 답변/자료를500자에서 강제로 자르지 않는다.
+- 잘린 이력은 시간순 앞부분/후반 미확인임을 서버에서 안내한다. 프롬프트는 기존limit=200을 활용하되 잘린 자료를 전체로 판단하지 않고 기간 축소를 요청하도록 했다. 호출/시간/입력 한도와 도구 기본50/최대200·시간순 계약은 유지하며 서버 자동 재조회/페이지 도구는 추가하지 않았다. 같은 도구·장치·정확한 범위·time_basis의 모든 이전 기록ID를 포함하는 완전한 재조회만 이전 잘림 출처를 교체한다. 여러 단계의 부분 조회도 함께 해소하되 다른 범위·종류·장치·기록이 사라진 결과로 기존 근거를 지우지 않는다.
+- TDD: 출처50/200건 답변 길이와 잘림 안내 신규3건을 먼저3실패로 재현했다. 수정 전 본문은각3608/13760자였다. 추가 재조회 회귀로 같은 범위의 완전 조회 뒤에도 이전잘림이 남는 문제와 단계별50→60→200 재조회도 재현/수정했다. 신규Python8건은 간결한본문/전체메타데이터·잘림/partial·같은/다른범위·단계별재조회·이전기록ID유실보존을 검증한다. Chromium 신규7검사는 기본접힘·펼치기200건·촬영미확인·모바일폭·다시접기·HTML비실행·초기화를 확인한다. 기존 시험 삭제/skip 없음.
+- 최초 집중187건 중1실패는 기존 test_third_visual_call_stops_with_partial_evidence가 로컬 max_visual_calls=4에도2회한도를 암묵적으로 기대한 문제였다. 해당 시험만 monkeypatch로 의도한2회한도를 명시해 경계 검증을 격리했다. 제품 설정/한도는 그대로다. 최종 `.venv/bin/python -m pytest server/tests/test_agent.py server/tests/test_agent_multistep.py server/tests/test_analysis.py server/tests/test_agent_language.py server/tests/test_monitor_evaluator.py server/tests/test_calendar_period.py -q --tb=short` → **192 passed, 1 warning (6.24s)**.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py`와`... --dark` → **라이트/다크1280/390 각각70 passed, failures=[](총280검사)**. 라이트 데스크톱·다크 모바일 focused 캡처를 직접 검토했다. 모든 API/SSE는 합성 응답이다. node --check web/app.js, node --check server/tests/browser/agent_ui.js 및 프롬프트5종 로딩/변수·UTC/서울/뉴욕 렌더링 검증 통과. 합성50/200건의 서버 출처 포함 본문은각271/272자이고 상세 메타데이터는50/200건 모두 보존됐다. 실제 모델의 답변 길이 검증은 아니다.
+- 실제 작업 트리 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **854 passed, 6 failed, 1 warning (43.00s)**. 실패는 test_llm_config.py의bad값 환경변수2건, test_runtime_integration.py의기존Job기본값보존, test_runtime_settings.py의배포기본값, test_sms.py의시간당/일일한도2건이다. 현재JSON의 confirmations=1/도구timeout=8/VLM횟수=4/SMS한도9·23과 기존시험 기대2/5/2/5·20의 차이다. 이번 작업은 해당설정을 변경하지 않았으며 전체통과로 표기하지 않는다.
+- 원인 분리를 위해 운영DB/키/캡처/비밀파일 없이 server/simulator/web/prompts와설정만 `/tmp/edge-vlm-prompt-fix-validation-8aiw8lra`로 복사했다. **복사본에만** 위5개설정값을 기존시험 기준2/5/2/5·20으로 맞추고 임시DB경로·LLM키공백으로 전체pytest → **860 passed, 1 warning (43.64s)**. 이는 실제 작업트리의6실패를 감추는 결과가 아니라 설정기대차이 분리 검증이다. 기존설정/시험정합성은 별도과제다. 경고는 기존Starlette/httpx deprecation이다.
+- docs/agent.md와점검보고서의후속상태를 갱신했다. git diff --check 및 신규보고서 공백검사 통과. 최종검사 후 인수인계 기록만 갱신하며 테스트를 반복하지 않는다. **NOT RUN:** 실제Qwen의기간해석/도구선택/최종응답/프롬프트주입평가, 운영재시작/배포·운영DB/실제브라우저, Android/VLM/SIM/SMS·외부현장/M5. 적용은 **서버 재시작 및 웹 새로고침**이 필요하다.
+
+## 2026-11-04 — 프롬프트 전반 중복·충돌·누락 점검
+
+- 사용자 요청으로 Agent/요청 의미 해석/기간 추출/이력 분석/조건 평가 프롬프트5종과 실제 호출 코드·런타임 추가 지시·도구 스키마·서버 답변 후처리를 대조했다. E-05/09/11/12/20/21/27/29/30, WEB-003, SRV-004/006, NFR-002/007/008/011 관련이다. 상세 근거·위치·권고·영향 시험은 docs/prompt-audit-2026-11-04.md에 기록했다. 이번 점검에서 제품 프롬프트/코드/설정/운영 데이터를 변경하지 않았고 기존 미커밋 작업은 보존했다.
+- 우선 문제3건: 서버가 모든 기록별 출처를 본문에 붙여500자 지침이 전체 응답에 적용되지 않음, 요청 시간대와 Agent의 서울 고정 날짜 지침 충돌, 이력 기본50건이 시간순 앞부분이라 최근 기간 후반을 누락할 수 있음. 나머지5건은 의미JSON 필드 적용 범위, 날짜/경과 기간 우선순위, 수신/촬영 시각 구분, 평가JSON 인용 필드/길이/언어, 장치 선택·사진/기억 기능 경계의 지침 보완이다. 실제 모델 실패로 재현하지 않은 항목은 정적 위험으로 구분했다.
+- 중복은 Agent 내부의 장치/기간/동작/인용/불확실성 규칙을 묶는 방향으로 제안했다. 역할별 독립 호출에 필요한 답변 형식/신뢰 경계와 서버가 추가하는 검증 대상·도구 지시는 필요한 반복으로 구별했다. ‘한 시간 요약’ 기존 회귀는 모의 해석 이후 경계/조회 검증이며 실제 모델의 자연어 이해 증거가 아님을 명시했다.
+- 합성 재현: `PYTHONPATH=. .venv/bin/python /tmp/edge_vlm_prompt_audit_20261104.py` PASS. 메모리DB65건 중 기본조회50건/끝15건 제외·truncated=true, 모델 본문17자→서버 최종3625자/기록별50행, UTC 프롬프트에서울고정지침 동시 존재, 현재설정의5개 프롬프트 로딩/변수 검증을 확인했다. 운영 DB/모델/네트워크는 사용하지 않았다.
+- 관련 `.venv/bin/python -m pytest server/tests/test_agent.py server/tests/test_analysis.py server/tests/test_agent_language.py server/tests/test_monitor_evaluator.py server/tests/test_calendar_period.py -q --tb=short` → **169 passed, 1 warning (5.59s)**. sandbox 밖에서 임시DB·모의LLM으로 확인했다. 기존 Starlette/httpx deprecation 경고1건이다. 보고서 내용 검토 및 git diff --check 통과. 테스트 삭제/skip 없음.
+- **NOT RUN:** 실제 Qwen 해석/도구 선택/최종 출력·프롬프트 주입 평가, 운영 서버/DB·재시작/배포, 브라우저, 전체pytest(점검 기록만 변경), Android/VLM/SMS 및 M5. 이번 점검 자체에는 서버 재시작이 필요 없다. 발견한 문제의 제품 수정은 아직 수행하지 않았다.
+
+## 2026-11-04 — 최근 표현 없는 한 시간 이력 요약
+
+- 사용자 요청 ‘1시간 동안 일어난 일을 요약해줘’를 기존 과거 기록 요약 기능으로 처리하도록 prompts/agent_system.md, period_parser.md, agent_request.md를 보완했다(E-05/09/11/21/27, WEB-003). 별도 날짜·시작/종료 시각 없는 과거 요약은 질문 기준 직전 기간으로 해석한다. 1시간/한 시간/30분 예시와 자정 경계·명시 시각 우선·현재 시각 기반 계산을 안내하며, 미래 감시 등록/새 프레임 확인과 구분한다.
+- Agent는 같은 기간의 보고·이벤트를 함께 조회해 반복 기록을 묶고 짧게 요약하도록 명시했다. 기존 장치 선택·권한·도구/조회 한도와 기록 부족·잘림·불확실성 안내는 유지한다. 서버의 기간 정규화 코드/스키마/WS/DB/API/운영 데이터를 변경하지 않았다. 이전 답변 간결화와 다른 미커밋 변경을 보존했다.
+- 신규 회귀2건은 사용자 원문을 넣고 모의 기간 해석/native 도구 호출 이후 실제 메모리·임시 DB의 [시작,종료) 경계, 보고·이벤트 요약 입력/출처, 신규 현장 질의·감시 생성 없음 등을 검증했다. 모델이 자연어를 실제로 올바르게 해석했다는 증거로 보지 않는다. 프롬프트 문구 고정 시험은 추가하지 않았다.
+- 검증: `.venv/bin/python -m pytest server/tests/test_agent.py server/tests/test_analysis.py server/tests/test_calendar_period.py -q --tb=short` → **85 passed, 1 warning (3.42s)**. sandbox 밖에서 임시 DB·모의 LLM만 사용했다. 기존 Starlette/httpx deprecation 경고1건. 프롬프트 내용 검토 및 git diff --check 통과.
+- 적용: 서버 재시작 후 새 질문부터 반영된다. **NOT RUN:** 실제 Qwen 자연어 기간 해석/도구 선택/최종 답변, 운영 재시작/배포, 브라우저, 전체 pytest(프롬프트 지침 조정), 실제 단말/VLM·M5.
+
+## 2026-11-04 — 질의 분석 답변 길이 조정
+
+- 사용자 요청에 따라 prompts/agent_system.md와 prompts/history_analysis.md의 답변 형식만 보완했다(E-05/09/11/21, WEB-003). 결론부터 기본3~5문장·500자 이내 목표, 단순 질문1~2문장, 필요시 핵심 목록3개 이내로 답하고 반복 관찰·긴 서론·중복 결론·요청하지 않은 권고를 줄인다. 상세 설명/전체 목록을 명시적으로 요청하면 범위에 맞춰 확장한다.
+- 기존 조회/실행 지시와 필수 장치·기간·관찰 시각, 상반된 관찰·자료 부족·실패·불확실성·안전 비보장 지침은 유지했다. 길이는 모델 지침이며 강제 절단이 아니다. 사용자 승인 범위의 표현 조정으로 API/WS/DB/도구/모델 토큰 한도/설정을 변경하지 않았고 기존 미커밋 변경은 보존했다. 문구만 고정하는 테스트는 추가하지 않았다.
+- 검증: `.venv/bin/python -m pytest server/tests/test_agent.py server/tests/test_analysis.py -q --tb=short` → **66 passed, 1 warning (2.99s)**. 기존 Starlette/httpx deprecation 경고다. 최초 sandbox 실행이 출력 없이 대기해 해당 프로세스를 정리하고 sandbox 밖에서 임시 DB·모의 LLM으로 완료했다. 프롬프트 내용 검토 및 git diff --check 통과.
+- 적용: 프롬프트는 시작 시 캐시되므로 서버 재시작 후 새 질의부터 적용된다. **NOT RUN:** 실제 로컬 Qwen의 답변 길이/내용, 운영 재시작/배포, 브라우저, 전체 pytest(프롬프트 표현만 변경), 외부 단말/VLM/M5.
+
 ## 2026-11-04 — 라이트모드 콘텐츠 공통 배경 조정
 
 - 사용자 요청에 따라 web/styles.css의 최종 body 배경값만#F3F6FB에서#E2E8F0으로 변경했다(WEB-001/003, NFR-008). 패널 흰색/기존 배경·테두리·그림자, 네이비 헤더, 패널 크기/위치/간격, 다크모드 body 배경#0B1220과 기능은 유지했다. web/index.html의 CSS 캐시 버전만20261104-background1로 갱신했으며 기존 미커밋 변경은 보존했다.
@@ -79,6 +226,16 @@
 - `.venv/bin/python server/tests/agent_ui_browser.py --monitor`, `... --monitor --dark` → **라이트/다크1280/390 각47 passed, failures=[](총188건)**. 모의 API/SSE를 사용했고 라이트 데스크톱·다크 모바일의 실제 Chromium 캡처에서 분홍색 카드와 텍스트 가독성을 직접 검토했다. git diff --check 통과.
 - 웹 새로고침으로 적용 가능하며 서버 재시작은 필요 없다. **NOT RUN:** 운영 브라우저 반영, pytest/전체 회귀·node --check(CSS만 변경), 실제 단말/LLM·운영 데이터·M5. 최종 검사 뒤 기록만 갱신하고 검사를 반복하지 않는다.
 
+## 2026-11-02 — 일반 감시 등록의 생성 도구 지정 보완 (E-19 보완)
+
+- 사용자 원문 ‘앞으로 3시간 동안 1번 현장에서 사람이 나타나면 알려줘.’의 응답은 장치 목록(phone001 online, phone002 offline)까지만 확보하고 AGENT_TIMEOUT으로 끝났다. 감시3시간 동안 서버가 대기하는 기능이 아니라 등록 Agent 단계의 시간 초과다. 실제 Qwen의 어느 호출이 얼마나 지연됐는지는 로그 없이 확정하지 않았다.
+- required_change가 조건부 SMS 등록만 create_monitor_job으로 지정하고 일반 감시 등록은 auto로 두는 차이를 확인했다. E-19 보완/영향 시험을 코드 전에 기록하고 WEB-003, SRV-004/006, NFR-002/007로 수정했다. 일반 create 의도에서 원문/기존 구조화 해석의 명시 기간과 유일한 장치를 확인하면 create_monitor_job을 지정하고 해당 device_id만 스키마 enum으로 제공한다. 목록 조회를 먼저 반환하더라도 실제 생성 호출까지 지정을 유지한다.
+- 일반 등록과 조건부 SMS 등록의 강제 지시를 분리했다. 일반 요청에 SMS 번호/액션을 요구하지 않으며, 조건부 SMS인 경우에만 기존 본문/번호 지시를 추가한다. 기존 _create의 원문 장치/기간/간격·권한/정책/중복키 검증, event_driven 기본값·실제 등록 영수증, 전체/모델/도구 한도를 유지한다. 모델 자유 텍스트나 조회된 장치를 토대로 임의 Job을 생성하는 fallback은 추가하지 않았다. 생성 Tool이 없으면 기존 ‘감시가 등록되지 않았습니다’ 안내를 유지하고 미실행 오류로 종료한다.
+- TDD: 생성 도구 미지정과 모의 모델의 목록 조회 후 auto 응답 지연2건을 먼저 **2 failed**로 확인했다. 모의 지연 모델은 get_devices 이후 tool_choice가 create_monitor_job이 아닐 때 기한을 넘도록 구성했고 수정 뒤 실제 메모리 DB에 phone001/10800초/event_driven/SMS없음 Job이 생성됐다. 장치 enum과 실제 VLM query 생성0건도 확인했다. 신규 총10건에는 대상/기간 누락·다중/미등록 대상·부정·설명/인용·이름 충돌의 비강제/무생성8건을 포함한다. 실제 모델 재현이라는 의미는 아니다.
+- 초 집중 검사에서 기존 ‘도구 미실행 시 미등록 안내·거짓 성공 차단’ 시험1건이 안내 delta 누락을 발견해 서버 안내를 유지하도록 코드에서 보완했다. 기존 시험을 수정/삭제/skip하지 않았다. 최종 집중 `.venv/bin/python -m pytest server/tests/test_agent_monitor.py server/tests/test_agent.py server/tests/test_agent_language.py server/tests/test_monitor_sms.py server/tests/test_monitor_delete.py -q --tb=short` → **243 passed, 1 warning (3.49s)**.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **821 passed, 1 warning (37.47s)**, 전체 실행1회. 경고는 기존 Starlette/httpx deprecation이다. 승인된 sandbox 밖에서 임시/메모리 DB·모의 LLM·합성 장치만 사용했다. git diff --check 통과. 최종 검증 후 기록만 갱신하며 검사를 반복하지 않는다. 기존 미커밋 변경은 보존했다.
+- docs/monitor-jobs.md에 일반 등록의 도구 지정·검증/지연 한도를 추가했다. 적용에는 서버 재시작이 필요하다. **NOT RUN:** 운영 서버 재시작/배포·실제 Job 등록/운영 DB, 실제 Qwen의 단계별 지연·도구 선택/생성 인자, 실제 브라우저·node --check(웹 자산 변경 없음), Android/VLM/SMS/외부 현장·M5. 도구 지정을 보완해도 실제 모델/네트워크 자체가 지연되면 기존 실행 기한은 적용된다. E-31 cancelled 삭제 범위는 승인 대기 그대로다.
+
 ## 2026-11-02 — 현장눈 대화 Enter 전송 (E-12 보완)
 
 - 사용자 요청에 따라 대화 질문 textarea(agent-prompt)에 keydown 처리를 추가했다. Enter는 requestSubmit(agent-send)로 기존 버튼의 폼 검증/전송 흐름을 재사용한다. Shift+Enter와 한글 조합 중 isComposing/keyCode229는 기본 입력을 유지한다. 일반 Enter의 기본 줄바꿈은 막고, 키 반복/진행 중 요청은 추가 submit을 만들지 않는다. 공백은 기존 검증으로 전송하지 않는다. 보조 기간 분석/장치 직접 질의와 API/서버 동작은 바꾸지 않았다.
@@ -87,6 +244,59 @@
 - `.venv/bin/python -m pytest server/tests/test_agent.py -q --tb=short` → **36 passed, 1 warning (0.78s)**. 기존 Starlette/httpx 경고1건이다. node --check web/app.js, node --check server/tests/browser/agent_ui.js, git diff --check 통과. 승인된 sandbox 밖에서 Chromium·임시 DB/모의 LLM만 사용했다. 최종 검증 후 기록만 갱신하며 검사를 반복하지 않는다.
 - 적용은 웹 새로고침으로 가능하며 서버 재시작은 필요 없다. **NOT RUN:** 실제 OS/하드웨어 한글 IME·운영 브라우저 입력, 실제 LLM/스마트폰·운영 DB, 전체 pytest(독립 UI 입력 변경이라 관련 API/브라우저로 검증), 외부 현장/M5.
 
+## 2026-11-02 — 전체 감시 삭제의 목록 조회 후 Tool 누락 실패 수정 (E-24 보완)
+
+- 사용자가 첫 문장의 실제 실패 응답(MONITOR_CHANGE_NOT_EXECUTED, 부분 결과 list_monitor_jobs1건)을 제공했다. 삭제 확인 대기가 아니라 실행 실패임이 확인됐다. 앞선 진단은 모의 모델이 delete_monitor_jobs를 반환하는 정상 경로만 검증해 이 실패 경로를 놓쳤다. 기존 동작 보장을 위한 버그 수정으로 E-24 보완/영향 시험을 코드 전에 기록했다. E-31 cancelled 범위 추가는 별도 승인 대기를 유지했다.
+- 기존 Agent는 지정 tool_choice를 모델이 무시하고 list_monitor_jobs 후 일반 텍스트로 종료하면 바로 MONITOR_CHANGE_NOT_EXECUTED를 반환했다. 이제 원문에서 삭제 도구가 지정됐고 실제 목록 조회가 성공한 뒤 정상 stop 텍스트가 왔지만 삭제 도구를 실행하지 않은 경우에만 서버가 동일 execute_managed→MonitorTools.execute→기존 삭제 서비스를 빈 인자로 호출한다. 모델의 텍스트/조회한 Job ID를 대상이나 승인으로 사용하지 않는다. 모델 native 호출을 생성한 것처럼 꾸미지 않으며 origin=server_recovery 로그와 상태로 구분한다.
+- 미확인 요청은 미리보기만 반환하고, 동일 인증·대화/120초/고정 ID 확인이 있는 경우에만 실제 제거한다. 원문 범위/장치·소유자/1000건/도구 횟수 및 기한을 재검증하고 실패하면 기존 안전한 오류로 종료한다. 실제 삭제 서비스 결과만 출처/서버 영수증으로 반환해 추가 LLM 호출 없이 끝낸다. 단순 조회·미지원 cancelled·기한 초과/새 대화·목록 조회 없는 모델 성공 문장을 삭제로 확대하지 않는다. 생성/SMS/실시간 도구의 일반 실행 대행은 추가하지 않았다. 운영 Job/DB를 수정하지 않았고 기존 미커밋 변경은 보존했다.
+- TDD: 사용자 원문/만료/장치범위의 list_monitor_jobs→stop 및 빈 목록4건을 먼저 **4 failed**로 재현했다. 신규 총11건은 이4건, 단순 조회·미지원 상태·기억 없는 확인3건, 도구 한도1건, 확인 기한/새 대화2건, 실제 목록 조회 없는 응답1건이다. 미리보기 전 무변경, 후속 확인 뒤 고정 대상만 제거하고 새 Job 보존까지 실제 메모리 DB 서비스로 검증했다. 기존 시험 삭제/skip 없음. docs/monitor-jobs.md에 해당 복구 경로를 추가했다. 웹 자산 변경은 없다.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_monitor_delete.py server/tests/test_agent.py server/tests/test_agent_monitor.py server/tests/test_agent_language.py -q --tb=short` → **176 passed, 1 warning (1.84s)**. 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **811 passed, 1 warning (39.00s)**, 전체1회. 경고는 기존 Starlette/httpx deprecation이다. 승인된 sandbox 밖에서 메모리/임시 DB·모의 LLM·합성 소켓만 사용했다. git diff --check 통과. 통과 후 기록만 갱신하며 검사를 반복하지 않는다.
+- 적용: 서버 재시작 뒤 최초 삭제 요청부터 다시 진행한다. ‘감시목록에 모든 감시 지워’→대상 건수 질문→같은 대화에서 ‘네, 삭제해줘’ 순서다. **NOT RUN:** 운영 서버 재시작/배포·실제 감시 삭제/DB, 실제 Qwen의 해당 응답 재검증, 실제 브라우저·node --check(웹 변경 없음), 외부 단말/M5. 취소된 감시만 삭제하는 E-31은 구현하지 않았다.
+
+## 2026-11-02 — 감시 목록 삭제 세 문장 진단·E-31 제안
+
+- 사용자 세 문장을 E-24/27, WEB-003, SRV-004/006 경로에서 확인했다. 세 문장 모두 intent='delete'로 인식된다. 전체 삭제 원문은 현재 코드의 required_change/delete_monitor_jobs 및 범위 all로 미리보기/확인/삭제가 동작한다. 반면 ‘취소된 감시’와 ‘취소된 모든 감시’는 _delete가 ‘취소된’을 명시적으로 차단하고 prepare_delete도 all/expired만 허용해 MONITOR_CLARIFY가 발생한다. 단순 지워/지우기 동사 미인식 문제가 아니다.
+- `PYTHONPATH=. .venv/bin/python -m pytest /tmp/test_edge_vlm_delete_phrases_diagnosis.py -q --tb=short` → **3 passed (0.33s)**. 두 취소된 문장은 미지원 거절을 검증하는 진단이며 동작 수락 시험이 아니다. 전체 문장은 cancelled Job을 포함한 메모리 DB에서 실제 MonitorService를 통해 미리보기 시 보존·같은 대화 후속 ‘네, 삭제해줘’ 시 목록 제거를 확인했다. 모의 LLM/메모리 DB만 사용했고 운영 감시는 삭제하지 않았다.
+- 첫 문장의 실제 실패는 사용자 응답/실행 중 코드 버전을 확보하지 않아 확정하지 않았다. 삭제 전 확인이 필요한 정상 동작과 실제 오류를 구분한다. 운영 서버를 임의 재시작하거나 DB에 접근하지 않았다.
+- 취소된 감시 삭제는 기존 E-24의 전체/만료 지원 범위를 바꾸므로 AGENTS.md 규칙에 따라 E-31 제안과 영향 시험을 먼저 기록했다. cancelled 우선 필터와 상태 재검증·기존 인증/소유자/대화120초/고정 대상/이력 보존을 유지하는 안이며 승인 대기다. 제품 코드는 수정하지 않았다.
+- git diff --check 통과. **NOT RUN:** 실제 Qwen/native 인자/브라우저·운영 서버 버전 및 DB, 실제 감시 삭제, 전체 pytest(진단·제안만 있음), 외부 단말/M5.
+
+## 2026-11-02 — 주기 감시의 관찰 질문과 알림 조건 분리 (E-30)
+
+- 사용자가 E-30 분리 방식을 승인했다. 먼저 decisions의 승인 상태/구체적 입력·호환 정책을 갱신하고 SRV-003/004/005/006, WEB-003, NFR-007로 구현했다. 기존 미커밋 변경을 보존하고 원래 DB/감시/스케줄러/QueryService 경로에 패치했다. 새로운 서비스/의존성/WS 메시지나 Android/VLM 구현은 추가하지 않았다.
+- MonitorCreate와 이를 상속하는 create_monitor_job에 query_prompt(선택적·공백 아닌1~2000자)를 추가했다. event_driven에 지정하면 거부하며 periodic_query만 지원한다. query_prompt에 해당 SMS 액션의 정규화 수신번호 또는 문자 본문이 들어가면 등록을 거부한다. Agent 시스템 프롬프트와 Tool 설명은 단말 관찰 질문과 서버 알림 조건을 구분해 작성하도록 했다. 사용자 예시의 물체 종류/위치 설명 요청을 질문으로 구성하도록 예시를 포함하고 주기/기간/번호·본문/예약·발송 지시는 제외한다.
+- db.py의 additive MONITOR_EVALUATOR_COLUMNS에 nullable query_prompt를 추가했다. MonitorService는 질문을 저장·조회하고 등록 해시에 포함한다. 미지정/null은 해시에서 제외해 기존 Job의 등록 키 재시도와 호환되며, 같은 키의 질문 변경은409다. 기존 데이터/owner/Job/알림/이력/조건은 재해석하거나 이동하지 않는다.
+- PeriodicMonitor.tick은 Job의 질문을 회차에 전달하고 _execute는 query_prompt 또는 기존 condition_text fallback으로 기존 fresh_frame query를 보낸다. 서버 ConditionEvaluator는 기존 condition_text를 계속 평가한다. 기존 busy/시간제한/상태·세대 검증/중지/기한/재시작·증거 재처리 경로는 유지한다. 질문은 Job/API 및 Agent의 결정적 등록 영수증에 표시해 실제 등록 내용을 확인할 수 있다. 웹 자산 변경은 없다.
+- TDD: 별도 질문의 모델/저장 미지원으로 신규2건이 실패하고6건이 통과하는 것을 먼저 확인했다. 신규 총15건은 질문 저장·공백 제거/재개방·키 재시도/변경 충돌, 빈값/초과/잘못된 타입/event_driven 거부, 레거시 컬럼 없는 DB·이전 요청 해시의 additive 복구/null 호환, 국내/국제/공백 번호·본문 비전달, 실제 QueryService→가짜 WS의 질문과 ConditionEvaluator의 조건 분리를 포함한다. 원문 '5분 주기로3시간 동안 통로에 물체가 뭐가 있는지 알려줘'는 모의 native/구조화 해석→실제 Job(300초/10800초)→등록 영수증→가짜 소켓의 설명형 질문 전송까지 확인했다. 실제 Qwen의 해석 결과라는 의미는 아니다. 기존 시험 삭제/skip 없음.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_monitor_jobs.py server/tests/test_monitor_periodic.py server/tests/test_agent_monitor.py server/tests/test_monitor_evaluator.py server/tests/test_monitor_sms.py server/tests/test_runtime_integration.py -q --tb=short` → **264 passed, 1 warning (10.80s)**. 이후 이전 형식 해시 복원을 독립적으로 구성한 migration 회귀1건을 보강하고 해당 시험 **1 passed (0.17s)**를 확인했다.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **800 passed, 1 warning (39.28s)**, 전체 실행1회. 경고는 기존 Starlette/httpx deprecation이다. 승인된 sandbox 밖에서 임시 DB/모의 LLM·평가기/합성 소켓만 사용했다. git diff --check 통과. 통과 후 기록만 갱신하며 테스트는 반복하지 않는다.
+- 적용: 서버 코드와 prompts/agent_system.md를 배포하고 서버를 재시작한다(프롬프트 캐시). 기존 감시는 원래 질문이 저장돼 있지 않으므로 자동 변환하지 않는다. 기존 감시를 취소하고 query_prompt를 포함한 새 감시를 등록하면 적용된다. 이번 작업에서 운영 Job을 생성/취소/수정하지 않았다. 알림은 기존 연속확인·false_to_true/cooldown 정책을 따르며 매 회차 보고 기능은 추가하지 않았다.
+- **NOT RUN:** 운영 DB 마이그레이션/서버 재시작·배포/운영 감시 재등록, 실제 Qwen의 새 query_prompt 생성·누락률/의미 보존, 실제 Android/VLM의 질문 수신·답변, SMS/현장·M5, 브라우저·node --check(웹 자산 변경 없음). 모의 native/서비스 통과와 외부 인수 완료는 구분한다.
+
+## 2026-11-02 — 주기 감시 조건이 VLM 질의로 전달되는 문제 진단·E-30 제안
+
+- 사용자가 5분/3시간 통로 물체 설명 요청이 ‘통로에 물체가 감지됨’으로 등록되고 단말 질문도 같다고 신고했다. E-17/19/27, SRV-003/004/006으로 확인했다. PeriodicMonitor._execute가 QueryService.submit의 prompt로 check['condition_text']를 직접 전달한다. MonitorCreate에는 별도 관찰 질문 필드가 없고 docs/monitor-jobs.md J4도 조건 전체 전송을 명시한다. 서버에서 단정문을 보내는 경로가 확인됐으며 실제 최초 모델 등록 인자는 확보하지 않았다.
+- `PYTHONPATH=. .venv/bin/python -m pytest /tmp/test_edge_vlm_monitor_prompt_diagnosis.py -q --tb=short` → **1 passed (0.25s)**. 임시 DB의 condition_text='통로에 물체가 감지됨'/300초/10800초 Job을 가짜 소켓으로 실행하여 기존 WS query.payload.prompt가 같은 문장임을 검증했다. 기존 소비/질의 서비스를 사용하고 실제 단말/모델/SMS/운영 DB는 호출하지 않았다.
+- 현재 명세 변경이 필요하므로 AGENTS.md의 ‘Need a spec change? Do not edit code first: append a proposal + affected tests to docs/decisions.md and ask the user.’에 따라 E-30 제안을 먼저 기록했다. 관찰 질문 query_prompt와 알림 condition_text를 분리하고 기존 Job은 fallback 유지·새 등록에 적용하는 안이다. 매회 보고 기능과 조건부 알림은 별개임을 명시했다. 제품 구현/운영 Job 변경은 하지 않았다.
+- git diff --check 통과. **NOT RUN:** 실제 Qwen의 원문 해석/native 등록, 실스마트폰 VLM 질문/답변, 운영 Job/DB 변경·배포, 전체 pytest/브라우저(진단·제안만 있음), 외부 현장/M5. 제안은 승인 대기다.
+
+## 2026-11-02 — 오늘/어제 하루 조회의 로컬 날짜 경계 수정 (E-29)
+
+- 사용자가 로컬 시간 고려 여부 확인과 수정을 요청했다. E-05/09/11/27, WEB-003, SRV-004/006, NFR-007로 매핑하고 코드 전에 E-29를 기록했다. 기존 local_now(ZoneInfo)와 DB julianday 비교는 시간대를 고려하지만, LLM이 오늘 조회를 어제 시작/UTC자정으로 잘못 계산해도 허용하던 것이 확인된 누락이다. 실제 운영 응답의 도구 인자 확보와는 구분한다.
+- calendar_period.py의 explicit_calendar_day는 세부 시각/상대 기간/다른 날짜·복합 범위 없는 오늘 또는 어제 하루 요청만 요청 시간대의 자정~다음 자정으로 확정한다. 인용 내용은 제외한다. 세부기간·최근24시간·여러 날짜 비교는 기존 모델 해석을 유지한다. 호스트 날짜나 UTC 날짜 문자열로 필터링하지 않으며 ZoneInfo 달력 연산으로 DST도 반영한다. 웹 Agent는 기존 Asia/Seoul, 직접 API/기존 분석은 요청 timezone을 사용한다.
+- Agent는 요청 시작 시각을 한 번 고정해 시스템 프롬프트와 모든 이력 호출에 재사용한다. 해당 하루 요청의 report/event Tool 인자·실제 SQL 조회·다음 모델 요청의 호출 이력·도구 결과/출처를 동일 경계로 보정했다. 기존 분석도 동일 도우미로 명시적 하루 경계를 계산하며 이 경우 기간 추출 LLM 호출을 생략한다. 일반 기간 해석에는 고정된 요청 시작 시각을 전달한다.
+- 서버 수신 시각 received_at 기준과 촬영 시각 표시를 유지했다. 어제 촬영하고 오늘 수신된 기록은 오늘 조회에 포함되는 기존 계약이다. 50자 출력/출처·불확실성 표시 정책, auth/DB 스키마/소유자/WS/감시/SMS/사진/웹 자산은 수정하지 않았다. 기존 미커밋 작업은 보존했다. 사용자 문서 docs/agent.md에 날짜 경계/수신 기준을 반영했다.
+- TDD: 신규 native Agent report/event4건과 기존 분석1건에서 어제 자료 포함 또는 UTC자정으로 인한 새벽 누락을 먼저 재현해 **5 failed**를 확인했다. 신규 총26건은 로컬 자정 직전/직후 및 [start,end) 경계, UTC 전날15시 포함, 어제·UTC/한국/뉴욕 요청 시간대, DST25시간, 인용/세부기간·복합 범위 보존, 요청 중 자정 경과에도 기준 고정, 실제 다음 모델 입력의 기간/기록 일치를 검증한다. 운영 DB/실제 모델은 사용하지 않았다.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_calendar_period.py server/tests/test_agent.py server/tests/test_analysis.py server/tests/test_agent_multistep.py server/tests/test_agent_tools.py -q --tb=short` → **129 passed, 1 warning (3.16s)**. 첫 전체는 **784 passed/1 failed (39.22s)**: 기존 test_general_event_alert_question_preserves_existing_answer가 어제 질문에 기준일 오늘 자료를 넣어 잘못된 기간에 의존하던 시험이었다. 합성 자료를 실제 어제로 맞추고 원래 답변 assertion을 유지·실제 어제 경계 assertion을 추가했다. 삭제/skip 없음. 해당1건 **1 passed (0.22s)** 확인 후 변경된 시험을 포함해 전체를 재실행했다.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **785 passed, 1 warning (38.29s)**. 경고는 기존 Starlette/httpx deprecation. 승인된 sandbox 밖에서 임시/메모리 DB·모의 LLM·합성 소켓만 사용했다. git diff --check 통과. 최종 통과 후 결과 기록만 갱신하며 검사를 반복하지 않는다.
+- 적용에는 서버 재시작이 필요하다. **NOT RUN:** 운영 서버 재시작/배포·운영 DB, 실제 Qwen의 도구 선택/최종 답변, 실제 브라우저/UI·node --check(웹 변경 없음), 외부 Android/VLM/SMS·M5. 이번 수정은 명확한 하루 요청의 범위 보정이며 복합 자연어 전체의 날짜 해석 정확성을 보장하지 않는다.
+
+## 2026-11-02 — 오늘 요약 요청의 어제 기록 포함 가능성 진단
+
+- 사용자 신고에 따라 E-09/11/27, WEB-003, SRV-004/006의 기간 해석·조회·출처를 읽기 전용으로 검토했다. Agent 시스템 프롬프트는 오늘/어제를 Asia/Seoul 자정 기준으로 지시하지만 실제 start_at/end_at은 모델이 생성한다. HistoryArgs는 시간대/순서/최대31일만 검증하고 원문의 오늘과 대조하지 않는다. resolve_relative_period의 오늘/어제 보조함수는 런타임 호출 경로에 연결되지 않았다. DB reports_between은 전달된 기간을 julianday(received_at)의 [start,end)로 정확히 필터링한다.
+- `/tmp/test_edge_vlm_today_diagnosis.py`에서 기준2026-10-29·메모리DB의 어제/오늘 합성 이벤트와 모의 native tool call로 재현했다. 동일한 오늘 요약 요청에서 모델 인자가 어제자정~내일자정이면2건, 오늘자정~내일자정이면1건이 실제 도구 결과로 다음 모델 요청에 전달된다. 두 경우 모두 done 완료되어 원문 대비 기간 확대를 차단하지 않음을 확인했다. 이는 취약 경로 재현이며 실제 사용자 실행의 모델 인자를 확보한 것은 아니다.
+- 검증: `PYTHONPATH=. .venv/bin/python -m pytest /tmp/test_edge_vlm_today_diagnosis.py -q --tb=short` → **2 passed (0.29s)**. 첫 sandbox 내 실행은 정지하여 중단한 뒤 승인된 sandbox 밖에서 메모리 DB·MockTransport만 사용했다. 제품 코드/운영 데이터 변경 없음. git diff --check 통과. 전체 pytest/브라우저/실제 LLM/운영 로그·사용자 실제 출처 검증은 NOT RUN.
+- 실제 원인 판단 시 UTC 전날15시가 KST 오늘자정인 표시와, 서버 수신 기준 오늘이나 촬영은 어제인 재전송 기록을 구분해야 한다. 실제 응답의 start_at/end_at·오프셋·received_at/capture_timestamp 없이 어느 경우인지 단정하지 않는다. 수정은 이번 진단에서 수행하지 않았다.
 
 ## 2026-11-02 — 동일 권한 관리자 추가 계정 (E-28)
 
@@ -99,6 +309,71 @@
 - 최종 집중 `.venv/bin/python -m pytest server/tests/test_admin_accounts.py server/tests/test_monitor_jobs.py server/tests/test_monitor_alerts.py server/tests/test_photos.py server/tests/test_sms.py server/tests/test_agent_tools.py -q --tb=short` → **172 passed, 1 warning (12.11s)**. 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **759 passed, 1 warning (38.41s)**, 최종 전체 실행1회. 경고는 기존 Starlette/httpx deprecation이다. 첫 sandbox 내 신규 검사는 TestClient에서 정지해 중단했고 승인된 sandbox 밖에서 임시 DB/모의 서비스/합성 WS·JPEG/가상 SMS 원장만 사용해 완료했다. git diff --check 통과. 결과 기록만 갱신한 뒤 테스트는 반복하지 않는다.
 - 적용: 이번 코드 배포에는 서버 재시작이 필요하다. 서버와 동일 DB/EDGE_VLM_ADMIN_USERNAME 설정으로 `.venv/bin/python -m server.app.admin_accounts_cli create --username operator`를 실행하고 숨김 비밀번호를 입력한다(운영 실행은 사용자가 수행). 기존 관리자 이름은 데이터 범위 기준이므로 추가 계정 이름으로 바꾸지 않는다. 운영 계정을 이번 작업에서 생성하지 않았다.
 - **NOT RUN:** 운영 DB/실제 서버 재시작·배포, 실제 터미널 수동 입력 및 브라우저 로그인, 실제 Qwen/Android/SIM/SMS·외부 HTTPS/WSS/M5. node --check/브라우저 UI 검사는 이번 웹 자산 변경이 없어 NOT RUN. TestClient/CLI 입력 모의 검증과 실제 운영 인수를 구분한다.
+
+## 2026-11-01 — AGENTS.md 검증·보완
+
+- 기존 AGENTS.md 명세를 현재 코드와 대조해 검증했다: 브라우저 검사 플래그(`--monitor|--dashboard|--photos|--dark`), REST/WS 경로, `MONITOR_EVALUATOR_COLUMNS`, `CREATE TABLE IF NOT EXISTS` 스키마, `web/index.html` `?v=` 관례는 모두 확인했고 744 pytest·E-27 기준선은 PROGRESS/README 2026-11-01 기록과 일치했다(테스트 재실행 없음).
+- 유일한 보완은 참조 문서 목록에 `docs/agent-tools.md`(도구 스키마)와 `docs/monitor-acceptance.md`(J7 결과·외부 인수)를 추가한 것이다. 그 외 내용은 수정하지 않았다. README·decisions.md 등 명시되지 않은 문서도 여전히 존재한다.
+- 검사: `git diff --check` 통과. 제품 코드·운영 데이터 변경 없음. 전체 pytest/브라우저 NOT RUN(문서 변경만 있음).
+
+## 2026-11-01 — Agent 자연어 해석·복합 도구 실행 개선 (E-27)
+
+- 사용자가 점검 보고서의 개선을 승인했다. E-27 보완안과 영향 시험을 코드 전에 기록하고 WEB-003, SRV-004/006, NFR-002/007/011로 구현했다. 기존 미커밋 변경/이미지/브라우저 검사 파일·운영 데이터는 보존했다. WS/REST/DB 스키마·Android/VLM·일반 대화 보관 정책은 바꾸지 않았다.
+- agent_language.py에 원문 전용 구조화 해석을 추가했다. 기존 검증이 거절한 관리/SMS 도구 요청, 미해석 확인 응답 및 개념 설명 판정에 요청당 최대1회 사용한다. 현재 사용자 원문/등록 장치/시각/확인 대기 종류만 입력하고 관찰/도구 결과/선택된 도구 인자는 전달하지 않는다. 기존 로컬 client·공유 슬롯·기한/입력 제한 안에서 처리하며 JSON/미등록 장치/값 불일치 시 기존 거절을 유지한다. 구조화한 작업/대상/기간·시각/주기/SMS 종류를 도구 인자와 대조하고, 명시한 작업을 다른 작업으로 변경할 수 없다.
+- 명령 판정/기간/대상/부정 검사에서 인용 데이터를 분리했다. 문자/조건 인용을 구분하고 명시 문자 본문·단일 번호 보호를 유지한다. 국내 번호 공백 표기를 동일 번호로 정규화하고 '1번 폰' 별칭을 등록 장치에 대조한다. 새 프롬프트 agent_request.md를 runtime-config.json 및 기존 시작 검증/해시 로더의 다섯 번째 역할로 추가했다. 기존 JSON은 역할 생략 시 기본 경로를 사용한다.
+- 현재 조회를 먼저 강제한 뒤 후속 SMS를 동시에 강제/금지하던 충돌을 해소했다. 첫 현재 조회/정확한 대상과 기존 VLM/도구 한도를 유지하며 후속 도구는 auto로 선택하고 각각 권한을 재검증한다. '지금부터 한 시간 뒤까지 감시'가 현재 화면 조회로 오인되는 충돌도 보완했다. 기존 단일 현재 조회 테스트2건의 후속 tool_choice 기대를 승인된 동작 변경에 맞춰 none→auto로 갱신했다. 테스트 삭제/skip은 없다.
+- 자연스러운 '네, 진행해줘' 확인은 동일 대화/120초/고정 대상에서만 수행한다. 불명확한 답변은 계획을 보존·재질문하며 거절/다른 작업·범위 변경은 승인으로 쓰지 않는다. 설명형 질문은 원문 해석으로 사실 조회와 구분한다. 인증·소유권·실제 누락/다중 후보·본문 길이/한도/중복/unknown은 유지한다.
+- TDD: 인용 본문의 요약/취소 오분류3건, 조건 인용을 문자로 강제1건, 현재 확인→SMS1건을 먼저 실패시켰다. 신규33건은 자연어 기간3·주기3·절대 종료/동작·SMS 표현·설명·번호/폰 표기·자연어 확인, 잘못된 JSON/미등록 장치/정규화 불일치/누락 기간·1회 제한, 고정 삭제의 새 대화/만료/범위·대상 변경·불명확 응답 재확인, 관찰의 취소 지시 차단을 포함한다. MockTransport는 해석 요청을 별도 meanings/interpretation_bodies로 기록하고 기존 native 응답 큐와 분리했다. 실제 모델을 호출하거나 운영 문자/Job을 변경하지 않았다.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_agent_language.py server/tests/test_agent.py server/tests/test_agent_monitor.py server/tests/test_agent_sms.py server/tests/test_agent_current_target.py server/tests/test_monitor_delete.py server/tests/test_monitor_sms.py server/tests/test_runtime_settings.py server/tests/test_runtime_integration.py -q --tb=short` → **303 passed, 1 warning (3.81s)**. 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **744 passed, 1 warning (37.96s)**. 경고는 기존 Starlette/httpx deprecation이다. 승인된 sandbox 밖에서 임시 DB·모의 LLM·합성 소켓·가상 번호만 사용했다.
+- Chromium 기본 Agent1280/390 각54건(108), --monitor 각47건(94), failures=[]. 모바일 Agent 캡처를 직접 검토했다. node --check web/app.js, git diff --check 통과. 이번 턴에는 웹 자산 수정이 없으므로 캐시 버전 추가 변경은 없다. 통과 후 기록만 갱신하며 검사를 반복하지 않는다.
+- 적용: 새 prompts/agent_request.md 및 runtime-config.json을 포함해 서버를 재시작한다(프롬프트는 시작 시 캐시). 기존 Job/문자 본문은 유지한다. **NOT RUN:** 실제 Qwen의 해석 정확성/추가 지연·복합 도구 선택, Android/SIM·실제 SMS/수신, 운영 배포/재시작·Job 등록, 외부 HTTPS/WSS/M5. 새33건은 모의 모델과 실제 서비스 경로 회귀이며 외부 인수 통과가 아니다.
+
+## 2026-11-01 — Agent 전반 자연어 처리 제한 점검
+
+- 사용자 요청은 다른 경로에서도 LLM을 너무 좁게 사용하는지 확인하는 것이다. TASKS/PROGRESS와 Agent 도구 선택·생성/변경·SMS·대기 확인·답변 처리, E-09/11/12/13/19/20/24~26을 검토했다. 제품 코드는 수정하지 않고 docs/agent-language-audit-2026-11-01.md에 사례/근거/개선 방향/유지할 검증을 정리했다.
+- 가장 중요한 재현은 인용 SMS 본문의 '요약/취소'가 전체 명령 의도에 섞이는 것이다. '감시 취소 요청이 접수되었습니다.'라는 본문을 포함한 새 감시 등록 요청에서 단일 기존 Job의 required_change가 cancel_monitor_job으로 지정되고, 실제 서비스가 임시 Job을 취소했다. 운영 Job이나 실제 문자는 건드리지 않았다. '취소 안내'는 별도 부정 정규식 때문에 None으로 오인됐다.
+- 현재 확인 후 SMS 요청에서는 합성 visual query가 완료된 뒤 Loop가 send_sms를 강제하면서 동시에 두 번째 tool call을 LLM_BAD_RESPONSE로 거절한다. 언어 표현만의 한계가 아닌 내부 실행 규칙 충돌이다. 이외 명시된 기간/주기의 자연어 표기, 종료/쉬게 해줘·1번 폰, 보내줄래/전해줘·번호 공백·조건 인용, '네 진행해줘' 확인 뒤 계획 소실, 개념 설명 덮어쓰기를 확인했다.
+- 재현: `PYTHONPATH=/home/westadmin/project/edge-vlm .venv/bin/python -m pytest /tmp/test_edge_vlm_language_audit.py -q --tb=short` →21 passed,1 warning(0.39s). 이는 현재 제한/오동작을 재현하는 진단 assertion이며 정상 동작 수락 시험이 아니다. 승인된 sandbox 밖에서 메모리 DB·모의 LLM·합성 소켓·가상 번호만 사용했다. 보고서/작업 기록의 git diff --check 통과.
+- 인증·소유권·실제 누락/다중 후보·삭제 확인/고정 대상·한도/중복/unknown 정책은 유지할 검증으로 분리했다. 일반 대화 이력 미전달·이전 turn 번호 재사용 제한은 기존 정책이며 별도 설계 대상이다. 기록 분석 기간/자유 텍스트 감시 판정에는 이미 LLM 경로가 있고 오늘/어제 전용 보조함수는 현재 호출되지 않아 차단 원인으로 세지 않았다.
+- NOT RUN: 실제 Qwen/Android/SIM·운영 데이터·실제 SMS, 전체 pytest/브라우저(제품 변경 없는 진단). 기존 미커밋 변경은 보존했다. 새 동작 명세 채택/수정은 하지 않았으며 우선순위별 제안을 점검 보고서에 남겼다.
+
+## 2026-11-01 — 조건부 SMS 자연어 본문 구성 지원 (E-26 보완)
+
+- 사용자가 두 자연어 질의의 본문 해석을 LLM에 맡기도록 구현을 요청했다. E-26 보완안·영향 시험을 먼저 기록하고 기존 승인 범위 안에서 수정했다. 감시/기간 인식이나 SMS wire·DB 스키마·정책을 바꾸지 않았다. 기존 미커밋 작업과 운영 데이터는 보존했다.
+- monitor_sms.validate_instruction의 인용 본문 필수 조건을 제거했다. 비인용 본문은 기존 Agent LLM이 의미를 보존해 작성하고, 생략된 본문은 사용자가 요청한 장치·감시 조건에 기반한 짧은 알림 문장으로 작성한다. 명시한 인용 본문은 정확히 보존하며 빈 인용을 모델 문장으로 대체하는 것도 차단한다. 번호/장치/조건부 지시·본문 길이/공백·액션 누락 검증은 유지했다. 의미 해석을 별도 정규식으로 구현하지 않았다.
+- prompts/agent_system.md, Agent의 강제 create 호출 안내 및 도구 설명에 남아 있던 인용 필수/누락 시 질문 지시를 함께 수정했다. 본문은 등록 시 고정 저장하고 알림 때 다시 생성하지 않는다. 문자의 미래 조건 표현과 현재 관찰 사실을 구분하고, 관찰 자료가 발송 내용을 지시하지 않도록 안내한다. 인용 본문/번호/장치 조작과 부정·설명 요청은 기존대로 차단된다.
+- TDD: 가상 번호로 바꾼 사용자 두 문장에서 직접 검증2건 및 모의 native Agent→실제 Job 저장2건이 모두 실패하는 것을 먼저 확인했다. 수정 후 신규17건에서 두 원문의 LLM 구성 본문→Job 저장→합성 periodic query 2회→웹 알림/동일 SMS 명령 전송을 확인했다. 번호/다중 번호/장치 변경·액션 누락·빈/초과 본문·SMS 미지시·부정/설명 요청9건과 빈/다른 인용 본문4건의 거절도 검증했다.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_monitor_sms.py server/tests/test_agent_monitor.py server/tests/test_agent_sms.py server/tests/test_sms.py -q --tb=short` → **161 passed, 1 warning (2.48s)**. 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **711 passed, 1 warning (36.65s)**. 경고는 기존 Starlette/httpx deprecation이다. 임시 DB·모의 LLM·합성 소켓만 사용했고 가상 번호 외 실제 SMS는 발송하지 않았다. git diff --check 통과. 통과 후 기록만 갱신하며 테스트를 반복하지 않는다.
+- 적용: 서버 재시작 후 두 자연어 질의를 다시 제출한다(프롬프트는 시작 시 캐시). 기존 Job의 고정 본문은 바꾸지 않는다. 이번 수정에서 웹 자산/레이아웃 변경은 없다. **NOT RUN:** 실제 Qwen의 자연어 본문 작성·도구 선택, Android/SIM/실제 수신, 운영 서버 재시작·Job 등록, 브라우저 검사(웹 변경 없음), M5. 합성 native 테스트가 실제 모델/단말 인수 통과를 뜻하지 않는다.
+
+## 2026-11-01 — 조건부 SMS 자연어 두 문장 실패 원인 확인
+
+- 사용자 제공 두 문장의 번호를 가상 번호로 대체하고 intent/explicit_period/conditional_sms/validate_instruction을 직접 호출했다. 두 문장 모두 create/1800초/conditional_sms=True였고 SmsAction을 제공해도 MONITOR_CLARIFY(단일 번호·인용 본문 검증)로 거절됐다. 감시 의도·기간 해석 실패가 아니라 E-26에서 구현한 인용 본문 필수 조건의 한계다.
+- 질의1은 '사람이 발견되었다는 문자'로 의미상 본문을 지정했지만 비인용 본문을 받지 못한다. 질의2는 문자 내용이 없고 감시 알림 내용으로 자동 작성하는 경로도 없다. 두 요청 모두 SMS 설정 없이 감시만 등록하는 부분 성공은 차단되어 있다. 코드/운영 데이터/실제 발송은 변경하지 않았다.
+- 검증: 가상 번호·고정 후보 본문으로 순수 검증 함수 직접 실행 및 git diff --check. 전체 pytest/브라우저/실제 Qwen/당시 실제 도구 호출 로그/Android·SIM은 NOT RUN(읽기 전용 진단). 현재 지원 문법은 단일 인용 본문이며 자연어 비인용 본문·자동 작성은 미지원이다.
+
+## 2026-11-01 — 감시 조건 충족 시 SMS 자동 액션 구현 (E-26)
+
+- 사용자가 제안을 승인하고 연속 감지 횟수는 기존 설정, 문자 시점은 웹 감시 알림과 같게 지정했다. 실제 설정 경로는 config.json이 아니라 runtime-config.json의 monitoring.defaults.confirmations이며 env override와 기존 Job 저장값을 유지한다. SRV-004/005/006, WEB-003, NFR-002/007/008/011에 매핑했다.
+- MonitorCreate/create_monitor_job에 선택적 sms_action을 추가하고 사용자 지시의 단일 번호·인용 본문·발송 장치를 검증한다. 기본 발송 장치는 감시 장치이며 '발송 장치: phone002'처럼 명시하면 별도로 고정한다. Agent가 문자 설정을 누락/변조하면 부분 등록하지 않으며 조건부 지시를 즉시 send_sms로 대체하지 않는다. 원래 '감지해서, 있으면 … 문자 보내'도 create로 분류하고 조건부 등록 native 호출을 지정한다. 등록 전 sms_v1 연결을 검증하며 기존 중복키 재시도는 오프라인이어도 저장 결과를 재사용한다.
+- db.py의 additive sms_action_json 및 monitor_sms_actions를 추가했다. J3/J4의 동일 알림 COMMIT에서 유일 액션을 기록하고 별도 비동기 소비자가 기존 SmsService 원장/한도를 사용한다. 신규 브로커/서비스/의존성/WS 타입이나 Android/VLM 코드는 없다. 알림당 고정 키·영속 선점/요청ID, 중지/삭제/만료/세대 재검증, 알림+60초와 Job 종료 중 빠른 발송 기한, unknown 자동 재시도 금지·늦은 결과 대조를 구현했다. SMS 실패로 웹 알림을 롤백하지 않으며, 사람이 계속 있는 동안 반복 발송하지 않는다.
+- 감시 목록에 고정 장치/마스킹 번호, 최근 감시 알림에 문자 처리 상태·안전한 코드·요청 ID를 표시하고 SMS 상태 변화도 소유자 SSE 갱신에 반영한다. 전체 번호/본문은 도구 결과·로그·SSE 신호로 반환하지 않는다. JS 캐시 버전은 20261101-monitor-sms다. 상단 알람/배너/소리 연결은 변경하지 않았다. 기존 미커밋 안내 이미지·index의 이미지 변경·agent_ui.js·미추적 디자인 파일은 보존했다.
+- TDD: 신규 첫3건에서 원문 의도 None, SMS 없는 감시 부분 등록, 액션 모듈 부재를 먼저 확인했다. 초기 구현의 DB 잠금 재진입과 잘못된 패치 위치는 집중 시험 중 확인해 수정했다. 최종 신규40건에는 설정된 확인3/4회·모델 임의1회 차단/재시도 스냅샷, 원문/새 문장의 native 등록, 실제 FastAPI+합성 WS 보고→알림→SMS→결과, periodic query→동일 알림/액션, 원자 롤백, 소비 경합, 중지/취소/삭제/만료/세대·기한/오프라인/미지원/busy/한도/unknown, 재시작/늦은 결과, 구DB 보존을 포함했다. 실제 번호에는 발송하지 않았다.
+- 최종 집중: `.venv/bin/python -m pytest server/tests/test_monitor_sms.py server/tests/test_monitor_jobs.py server/tests/test_monitor_events.py server/tests/test_monitor_periodic.py server/tests/test_monitor_alerts.py server/tests/test_agent_monitor.py server/tests/test_agent_sms.py server/tests/test_sms.py -q --tb=short` → **253 passed, 1 warning (14.48s)**. 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **694 passed, 1 warning (36.74s)**, 기존 Starlette/httpx deprecation이다. 샌드박스 TestClient/스레드 무출력 정지는 중단하고 승인된 sandbox 밖에서 임시 DB/모의 LLM/합성 소켓만으로 검증했다.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py --monitor` 및 `--monitor --dark` → 각각1280/390 각47건(총188), 기본 Agent1280/390 각54건(108), failures=[]. 문자 대기/unknown/늦은 sent의 SSE 상태 갱신·고정 설정/마스킹·요청ID와 기존 UI를 확인했다. `/tmp/edge-vlm-monitor-ui-focused-1280.png` 및390을 직접 검토했다. node --check web/app.js 및 browser/monitor_ui.js, py_compile, git diff --check 통과. 전체 통과 후 기록만 갱신하며 테스트를 반복하지 않는다.
+- 적용: 서버 재시작(시작 시 DB additive 변경·프롬프트 로딩), 웹 새로고침, SMS 기능이 승인된 장치로 조건부 지시를 포함해 새 감시를 등록한다. 기존 감시/운영 데이터/실서버는 변경하지 않았다. **NOT RUN:** 실제 로컬 Qwen의 신규 액션 인자 생성, 외부 Android/SIM·실제 SMS/수신자 도착, 운영DB 적용/재시작·외부 HTTPS/WSS/M5. 등록 성공은 발송 성공이 아니며 sent도 수신/열람 보장이 아니다.
+
+## 2026-11-01 — 감시 조건부 SMS 액션 확장 제안 (E-26)
+
+- 사용자 요청에 따라 E-14~20/21/25 및 MonitorCreate/Agent 의도·판정/알림 COMMIT/SmsService의 중복키·unknown·한도 정책을 확인했다. 기존 sms_v1 재사용, 사용자 지시에서 고정한 액션, 기본 연속2회/300초·발생 잠금 보존, 알림별 유일 발송과 기한/재시작·상태 표시를 E-26에 제안했다.
+- AGENTS.md의 명세 변경 전 제안+영향 시험 작성 후 사용자 확인 규칙에 따라 설계 확인 대기다. 제품 코드/운영 Job/실제 SMS 변경 없음. 기존 미커밋 변경은 보존했다. 검증: 내용 검토 및 git diff --check. Python/Chromium/실제 Qwen·Android/SIM/M5는 NOT RUN(제안 단계).
+
+## 2026-11-01 — 감시 웹 알림 미표시 읽기 전용 진단
+
+- 사용자가 감시 등록 후 웹 알림이 없다고 신고했다. WEB-001/003, E-18 관련으로 Agent 등록·평가기·웹 표시를 확인했다. 로컬 설정 DB를 SQLite mode=ro로 열고 원문/인증정보 없이 Job 정책·판정 집계·알림 시각/읽음 상태만 조회했다.
+- phone001 최신 Job은 21:40:14 KST 생성, periodic_query/60초/1800초, confirmations=2/cooldown=300이다. false→true→true 판정 후 21:43:44 KST에 미확인 monitor_alerts 1건이 저장되어 있다. 이 로컬 DB 결과만으로 사용자 브라우저의 수신/표시 성공을 단정하지 않는다.
+- web/app.js의 connectMonitor는 monitor_refresh 수신 시 감시 목록/최근 감시 알림만 갱신한다. 상단 알람 현황과 배너/소리는 pollTimeline의 warning/critical event 경로에만 연결되어 있어 감시 알림으로는 작동하지 않는다. 따라서 이전 대화의 포괄적인 웹 알림 보장은 부정확하며, 목록 표시와 능동 알람을 구분해야 한다.
+- 재현 확인: SQLite 읽기 전용 집계 및 web/app.js의 renderMonitorAlerts/connectMonitor/pollTimeline 정적 검토. 제품 코드·운영 Job 변경 없음. Python/브라우저 테스트, 실제 운영 SSE/DOM 표시는 NOT RUN(읽기 전용 진단). 문서 변경은 git diff --check로 확인한다.
 
 ## 2026-11-01 — 알람 해제·상단 배너 확인 상태 새로고침 유지
 

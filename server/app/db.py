@@ -127,6 +127,18 @@ CREATE TABLE IF NOT EXISTS monitor_checks (
   UNIQUE(job_id, scheduled_at)
 );
 CREATE INDEX IF NOT EXISTS monitor_checks_status ON monitor_checks(status, job_id);
+CREATE TABLE IF NOT EXISTS monitor_sms_actions (
+  alert_id TEXT PRIMARY KEY REFERENCES monitor_alerts(alert_id),
+  job_id TEXT NOT NULL REFERENCES monitor_jobs(job_id),
+  owner_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  expires_at TEXT NOT NULL,
+  request_id TEXT UNIQUE,
+  status TEXT NOT NULL CHECK(status IN ('queued','dispatching','skipped','pending','accepted','sent','failed','expired','unknown')),
+  error_code TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS monitor_sms_actions_status ON monitor_sms_actions(status);
 CREATE TABLE IF NOT EXISTS sms_requests (
   request_id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
@@ -194,6 +206,8 @@ CREATE TABLE IF NOT EXISTS event_alarm_acknowledgements (
 MONITOR_EVALUATOR_COLUMNS = {
     "photo_requests": {"upload_error_code": "TEXT"},  # E-23 additive diagnostics for existing files.
     "monitor_jobs": {
+        "query_prompt": "TEXT",  # E-30: 단말 관찰 질문과 서버 알림 조건을 분리한다.
+        "sms_action_json": "TEXT",  # E-26 explicitly authorized conditional SMS.
         "deleted_at": "TEXT",  # E-24 list removal; retain history and idempotency tombstones.
         "consecutive_matches": "INTEGER NOT NULL DEFAULT 0 CHECK(consecutive_matches >= 0)",
         "condition_latched": "INTEGER NOT NULL DEFAULT 0 CHECK(condition_latched IN (0,1))",

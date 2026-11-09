@@ -75,11 +75,12 @@ event_driven을 유지하며, periodic_query에는 명시적인 간격이 필요
 
 ## 4. 프롬프트 파일
 
-`runtime-config.json.prompts`가 UTF-8 텍스트 파일4개를 지정한다. `.md` 파일 내용 전체를
+`runtime-config.json.prompts`가 UTF-8 텍스트 파일5개를 지정한다. `.md` 파일 내용 전체를
 해당 역할의 system 지시로 사용한다. 비밀키·토큰·실제 개인자료를 적지 않는다.
 
 | 역할 | 기본 경로 | 템플릿 변수 |
 |---|---|---|
+| `agent_request` | `prompts/agent_request.md` | 없음. E-27 사용자 원문 전용 구조화 해석 |
 | `agent_system` | `prompts/agent_system.md` | `{{now}}`, `{{timezone}}` 모두 필수 |
 | `history_analysis` | `prompts/history_analysis.md` | 없음 |
 | `period_parser` | `prompts/period_parser.md` | `{{now}}`, `{{timezone}}` 모두 필수 |
@@ -115,7 +116,7 @@ JSON 자체는 엄격히 검증한다. 문자열 `"2"`나 boolean은 정수로 �
 시작하지 않는다. API 키는 계속 기존 `llm.api_key_env`의 환경변수로만 전달한다.
 
 `runtime-config.json`과 `prompts/`는 web 정적 디렉터리 밖에 있어 웹 경로로 제공하지 않는다.
-배포할 때 새 JSON과 프롬프트4개도 함께 포함해야 한다.
+배포할 때 새 JSON과 프롬프트5개도 함께 포함해야 한다.
 
 실제 로컬 LLM/Android 인수와 운영 반영 여부는 PROGRESS.md를 따른다. 설정 분리는
-매회 감시 결과의 웹 표시나 조건부 SMS 액션을 추가하지 않는다.
+이 설정 분리(E-21) 자체는 매회 감시 결과의 웹 표시나 조건부 SMS 액션을 추가하지 않는다. 후속 E-26의 조건부 SMS는 여기의 기존 monitoring.defaults.confirmations를 사용하며 웹 감시 알림과 같은 판정에서 발송을 요청한다.

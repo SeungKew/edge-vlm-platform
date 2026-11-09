@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_RUNTIME_PATH = ROOT / "runtime-config.json"
 PROMPT_VARIABLES = {"agent_system": {"now", "timezone"}, "period_parser": {"now", "timezone"},
-                    "history_analysis": set(), "monitor_evaluator": set()}
+                    "history_analysis": set(), "monitor_evaluator": set(), "agent_request": set()}
 
 
 class SettingsModel(BaseModel):
@@ -71,6 +71,7 @@ class SmsSettings(SettingsModel):
 
 
 class PromptPaths(SettingsModel):
+    agent_request: str = Field(default=str(ROOT / "prompts/agent_request.md"), min_length=1)
     agent_system: str = Field(default=str(ROOT / "prompts/agent_system.md"), min_length=1)
     history_analysis: str = Field(default=str(ROOT / "prompts/history_analysis.md"), min_length=1)
     period_parser: str = Field(default=str(ROOT / "prompts/period_parser.md"), min_length=1)

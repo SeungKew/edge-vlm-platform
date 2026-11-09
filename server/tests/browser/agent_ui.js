@@ -141,7 +141,7 @@ window.fetch = async (url, options = {}) => {
     check("초기 대화는 비어 있음", !document.querySelector(".agent-exchange") && !$("agent-empty").hidden);
     const intro = $("agent-empty").querySelector("img");
     await intro.decode();
-    check("안내 이미지 로딩 및 원본 크기", intro.naturalWidth === 2400 && intro.naturalHeight === 1792);
+    check("안내 이미지 로딩 및 원본 크기", intro.naturalWidth === 1448 && intro.naturalHeight === 1086);
     check("기존 아이콘 대신 이미지 표시", !$("agent-empty").querySelector(".empty-symbol") && intro.getBoundingClientRect().width > 0);
     check("보조 기능 기본 접힘", !$("legacy-tools").open);
     const beforeExamples = __mock.agents.length;
@@ -164,6 +164,28 @@ window.fetch = async (url, options = {}) => {
     check("질문과 답변 HTML 실행 방지", !last().querySelector("img") && last().querySelector("strong").textContent === "변화");
     check("UTF-8 분할 및 마크다운", last().querySelector(".agent-answer").textContent.includes("한글 답변"));
     check("출처 장치와 서울 기간", last().querySelector(".agent-sources").textContent.includes("phone001") && last().querySelector(".agent-sources").textContent.includes("서울") && last().textContent.includes("2026"));
+    const denseSource = { ...source, count: 200, observations: Array.from({length: 200}, (_, i) => ({
+      id: i + 1, received_at: "2026-10-29T15:30:00+09:00", device_timestamp: null,
+      capture_timestamp: i ? "2026-10-29T15:29:00+09:00" : null })) };
+    const timeProbe = renderStructured({ capture_timestamp: "2026-11-09T00:30:00Z" });
+    check("상세 촬영 시각은 로컬 표시", timeProbe.querySelector("dd")?.textContent === fmtDT("2026-11-09T00:30:00Z") && !timeProbe.textContent.includes("T00:30:00Z"));
+    const sourceProbe = document.createElement("div");
+    sourceProbe.className = "agent-sources";
+    last().appendChild(sourceProbe);
+    renderAgentSources(sourceProbe, [denseSource]);
+    const evidenceDetails = sourceProbe.querySelector("details");
+    check("다량 출처는 기본 접힘", !!evidenceDetails && !evidenceDetails.open && sourceProbe.getBoundingClientRect().height < 100);
+    evidenceDetails?.querySelector("summary").click();
+    check("출처 펼치기에서 전체 기록 보존", evidenceDetails?.open && sourceProbe.querySelectorAll(".agent-source-record").length === 200);
+    check("출처 촬영 미확인·수신 시각 구별", sourceProbe.querySelector(".agent-source-record")?.textContent.includes("미확인") && sourceProbe.textContent.includes("수신"));
+    check("펼친 출처 모바일 폭 유지", sourceProbe.scrollWidth <= sourceProbe.clientWidth + 1);
+    evidenceDetails?.querySelector("summary").click();
+    check("출처 다시 접기", evidenceDetails && !evidenceDetails.open && sourceProbe.getBoundingClientRect().height < 100);
+    renderAgentSources(sourceProbe, [{...denseSource, observations: [{id: '<img src=x onerror=alert(1)>', received_at: null, capture_timestamp: null}]}]);
+    check("기록별 출처 HTML 실행 방지", !sourceProbe.querySelector("img") && sourceProbe.textContent.includes("<img"));
+    renderAgentSources(sourceProbe, []);
+    check("출처 초기화 시 상세 기록 제거", !sourceProbe.querySelector("details") && sourceProbe.textContent === "");
+    sourceProbe.remove();
     const second = await send("현재 상황을 확인해 줘.");
     check("대화 참조 유지·요청 키 분리", second.body.conversation_id === first.body.conversation_id && second.body.turn_id !== first.body.turn_id);
     emit(second, { type: "status", text: "스마트폰에 현재 현장 분석을 요청하고 있습니다…" });
@@ -177,6 +199,13 @@ window.fetch = async (url, options = {}) => {
     check("SMS 미확정 결과와 요청 ID 표시", last().querySelector(".agent-sources").textContent.includes("결과 미확인") && last().textContent.includes(smsSource.request_id) && last().textContent.includes("자동 재발송 없음"));
     await complete(await send("합성 SMS 상태 조회"), "단말 발송 성공", [{ ...smsSource, tool: "get_sms_status", status: "sent", error_code: null }]);
     check("SMS 발송 성공과 수신 확인 구분", last().querySelector(".agent-sources").textContent.includes("수신자 도착/열람 미확인"));
+    const failedCreate = await send("합성 감시 등록 실패");
+    emit(failedCreate, { type: "delta", text: "감시가 등록되지 않았습니다. 발송 장치를 확인해 주세요." });
+    emit(failedCreate, { type: "error", code: "MONITOR_CLARIFY", message: "발송 장치를 확인해 주세요.", partial: false, sources: [] });
+    await wait(() => last().querySelector(".agent-turn-status").classList.contains("error"));
+    check("미등록 안내 본문이 있어도 부분 성공으로 표시하지 않음", last().querySelector(".agent-turn-status").textContent.startsWith("분석 실패"));
+    failedCreate.controller.close();
+    await wait(() => !$("agent-send").disabled);
     const partial = await send("과거와 현재를 비교해 줘.");
     emit(partial, { type: "delta", text: "확보한 관찰: 통로 장애물 의심" });
     emit(partial, { type: "error", code: "AGENT_LIMIT", message: "limit", partial: true, sources: [source] });

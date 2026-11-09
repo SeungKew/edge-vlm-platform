@@ -345,3 +345,95 @@ async def test_delete_preview_finishes_without_repeating_tool_until_timeout(
     assert 'phone001의 모든 감시 1건' in text and '삭제할까요' in text
     assert len(llm['bodies']) == 2
     assert [source['tool'] for source in events[-1]['sources']] == ['list_monitor_jobs', 'delete_monitor_jobs']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prompt,expired_only', [
+    ('감시목록에 모든 감시 지워', False), ('만료된 모든 감시 목록 지워', True),
+    ('감시목록에 있는 phone001 감시는 삭제해줘', False),
+])
+async def test_delete_recovers_when_model_stops_after_list(store: Database, authorization: str, llm: dict,
+        prompt: str, expired_only: bool) -> None:
+    item = tools(store, authorization).execute('create_monitor_job', args())
+    if expired_only:
+        with store.conn:
+            store.conn.execute('UPDATE monitor_jobs SET expires_at=? WHERE job_id=?',
+                ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(), item['job_id']))
+    service, cid = agent.AgentService(asyncio.Lock()), uuid4()
+    llm['replies'] = [[call('list_monitor_jobs')], '감시 목록을 확인했습니다.']
+    preview = await collect(service.events(store, AgentRequest(prompt=prompt, conversation_id=cid), authorization))
+    assert preview[-1]['type'] == 'done'
+    assert [source['tool'] for source in preview[-1]['sources']] == ['list_monitor_jobs', 'delete_monitor_jobs']
+    assert preview[-1]['sources'][-1]['operation'] == 'preview'
+    assert len(llm['bodies']) == 2
+    assert len(MonitorService(store).list(authorization)) == 1
+    added = tools(store, authorization).execute('create_monitor_job', args())
+    llm['replies'] = [[call('list_monitor_jobs')], '삭제했습니다.']
+    done = await collect(service.events(store, AgentRequest(prompt='네, 삭제해줘', conversation_id=cid), authorization))
+    assert done[-1]['type'] == 'done'
+    assert done[-1]['sources'][-1]['operation'] == 'deleted'
+    assert {row['job_id'] for row in MonitorService(store).list(authorization)} == {added['job_id']}
+
+
+@pytest.mark.asyncio
+async def test_delete_list_stop_empty_result_is_not_fake_success(store: Database, authorization: str, llm: dict) -> None:
+    llm['replies'] = [[call('list_monitor_jobs')], '모든 감시를 삭제했습니다.']
+    events = await collect(agent.AgentService(asyncio.Lock()).events(store,
+        AgentRequest(prompt='감시목록에 모든 감시 지워'), authorization))
+    assert events[-1]['type'] == 'done'
+    assert events[-1]['sources'][-1]['operation'] == 'empty'
+    assert events[-1]['sources'][-1]['count'] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prompt', ['감시 목록 보여줘', '감시목록에서 취소된 모든 감시 지워', '네, 삭제해줘'])
+async def test_delete_recovery_cannot_expand_unapproved_scope(store: Database, authorization: str, llm: dict, prompt: str) -> None:
+    tools(store, authorization).execute('create_monitor_job', args())
+    llm['replies'] = [[call('list_monitor_jobs')], '삭제했습니다.']
+    events = await collect(agent.AgentService(asyncio.Lock()).events(store, AgentRequest(prompt=prompt), authorization))
+    assert len(MonitorService(store).list(authorization)) == 1
+    assert not any(source.get('operation') == 'deleted' for source in events[-1]['sources'])
+
+
+@pytest.mark.asyncio
+async def test_delete_recovery_obeys_tool_call_limit(store: Database, authorization: str, llm: dict,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    tools(store, authorization).execute('create_monitor_job', args())
+    monkeypatch.setattr(config, 'AGENT_MAX_TOOL_CALLS', 1)
+    llm['replies'] = [[call('list_monitor_jobs')], '삭제했습니다.']
+    events = await collect(agent.AgentService(asyncio.Lock()).events(store,
+        AgentRequest(prompt='감시목록에 모든 감시 지워'), authorization))
+    assert events[-1]['type'] == 'error' and events[-1]['code'] == 'AGENT_LIMIT'
+    assert len(MonitorService(store).list(authorization)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('invalid_confirmation', ['expired', 'new_conversation'])
+async def test_delete_recovery_rechecks_confirmation(store: Database, authorization: str, llm: dict,
+        invalid_confirmation: str) -> None:
+    item = tools(store, authorization).execute('create_monitor_job', args())
+    service, cid = agent.AgentService(asyncio.Lock()), uuid4()
+    llm['replies'] = [[call('delete_monitor_jobs')]]
+    await collect(service.events(store, AgentRequest(prompt='모든 감시 지워', conversation_id=cid), authorization))
+    if invalid_confirmation == 'expired':
+        context = service._monitor_context(authorization, cid)
+        context.pending_delete['expires_at'] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    else:
+        cid = uuid4()
+    llm['replies'] = [[call('list_monitor_jobs')], '삭제했습니다.']
+    events = await collect(service.events(store, AgentRequest(prompt='네, 삭제해줘', conversation_id=cid), authorization))
+    assert events[-1]['type'] == 'error'
+    assert events[-1]['code'] == ('CONFIRMATION_EXPIRED' if invalid_confirmation == 'expired' else 'MONITOR_CLARIFY')
+    assert MonitorService(store).get(item['job_id'], authorization)['status'] == 'active'
+    assert len(MonitorService(store).list(authorization)) == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_recovery_requires_real_list_result(store: Database, authorization: str, llm: dict) -> None:
+    tools(store, authorization).execute('create_monitor_job', args())
+    llm['replies'] = ['삭제했습니다.']
+    events = await collect(agent.AgentService(asyncio.Lock()).events(store,
+        AgentRequest(prompt='모든 감시 지워'), authorization))
+    assert events[-1]['code'] == 'MONITOR_CHANGE_NOT_EXECUTED'
+    assert events[-1]['sources'] == []
+    assert len(MonitorService(store).list(authorization)) == 1

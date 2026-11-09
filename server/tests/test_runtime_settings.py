@@ -22,7 +22,7 @@ def test_shipped_defaults_and_cwd_independence(tmp_path: Path, monkeypatch: pyte
     assert bundle.settings.monitoring.defaults.cooldown_seconds == 300
     assert bundle.settings.scheduler.max_concurrent_total == 4
     assert bundle.settings.sms.max_per_device_per_hour == 5
-    assert set(bundle.prompts) == {"agent_system", "history_analysis", "period_parser", "monitor_evaluator"}
+    assert set(bundle.prompts) == {"agent_system", "history_analysis", "period_parser", "monitor_evaluator", "agent_request"}
     assert all(len(value) == 64 for value in bundle.hashes.values())
 
 

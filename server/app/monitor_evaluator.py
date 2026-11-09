@@ -255,6 +255,8 @@ class ConditionEvaluator:
                 " SELECT ?,job_id,run_id,? FROM monitor_runs WHERE run_id=? AND job_id=?"
                 " AND should_alert=1 AND applied=1 ON CONFLICT(run_id) DO NOTHING",
                 (str(uuid4()), now.isoformat(), result.run_id, row["job_id"]))
+            from .monitor_sms import enqueue
+            enqueue(self.store, row, result.run_id, now)
         status = "done" if current and (result.applied or result.duplicate) else "skipped"
         code = None
         if result.match == "unknown" or status == "skipped":

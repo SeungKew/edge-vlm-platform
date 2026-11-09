@@ -86,7 +86,7 @@ async def test_force_native_visual_on_numbered_device_with_empty_name(authorizat
     events = await collect(agent.AgentService(asyncio.Lock(), service).events(db, analysis.AnalysisRequest(prompt="1번 현장의 현재 상황을 확인해 줘."), authorization))
     assert events[-1]["type"] == "done" and len(ws.messages) == 1
     assert llm["bodies"][0]["tool_choice"] == {"type": "function", "function": {"name": "request_visual_analysis"}}
-    assert llm["bodies"][1]["tool_choice"] == "none"
+    assert llm["bodies"][1]["tool_choice"] == "auto"  # E-27: allow subsequent authorized tools.
     assert ws.messages[0]["device_id"] == "phone001"
 
 
@@ -111,5 +111,5 @@ async def test_force_native_visual_on_short_common_phrasing(authorization: str, 
     events = await collect(agent.AgentService(asyncio.Lock(), service).events(db, analysis.AnalysisRequest(prompt="1번 현장 현재 확인해줘"), authorization))
     assert events[-1]["type"] == "done" and len(ws.messages) == 1
     assert llm["bodies"][0]["tool_choice"] == {"type": "function", "function": {"name": "request_visual_analysis"}}
-    assert llm["bodies"][1]["tool_choice"] == "none"
+    assert llm["bodies"][1]["tool_choice"] == "auto"  # E-27: allow subsequent authorized tools.
     assert ws.messages[0]["device_id"] == "phone001"

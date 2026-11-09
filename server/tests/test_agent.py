@@ -38,6 +38,12 @@ def llm(monkeypatch: pytest.MonkeyPatch) -> dict:
         if request.url.path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": state.get("model", config.LOCAL_LLM_MODEL)}]})
         body = json.loads(request.content)
+        if body["messages"][0]["content"].startswith("EDGE_VLM_REQUEST_MEANING_V1:"):
+            state.setdefault("interpretation_bodies", []).append(body)
+            reply = state.get("meanings", [{}]).pop(0) if state.get("meanings") else {}
+            content = reply if isinstance(reply, str) else json.dumps(reply)
+            return httpx.Response(200, json={"id":"meaning", "object":"chat.completion", "created":0,
+                "model":body["model"], "choices":[{"index":0, "message":{"role":"assistant", "content":content}, "finish_reason":"stop"}]})
         state["bodies"].append(body)
         reply = state["replies"].pop(0)
         msg = {"role": "assistant", "content": reply if isinstance(reply, str) else None}
@@ -137,7 +143,7 @@ async def test_history_sources_and_untrusted_text(store: Database, authorization
     source = events[-1]["sources"][0]
     assert source["observations"][0]["capture_timestamp"] == "2026-10-29T01:00:00+09:00"
     answer = "".join(e.get("text", "") for e in events if e["type"] == "delta")
-    assert "2026-10-29T01:00:00+09:00" in answer and "2026-10-30" in answer
+    assert "2026-10-29 01:00:00 +0900 (Asia/Seoul)" in answer and "2026-10-30" in answer
 
 
 @pytest.mark.asyncio
@@ -298,3 +304,182 @@ async def test_cumulative_context_stops_before_next_llm(store: Database, authori
     events = await run(store, authorization, "question")
     assert events[-1]["code"] == "TOO_MUCH_DATA" and len(llm["bodies"]) == 1
     assert events[-1]["sources"][0]["count"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool,kind', [('get_event_history', 'event'), ('get_observation_history', 'report')])
+@pytest.mark.parametrize('model_start,model_end', [
+    ('2026-10-28T00:00:00+09:00', '2026-10-30T00:00:00+09:00'),
+    ('2026-10-29T00:00:00+00:00', '2026-10-30T00:00:00+00:00'),
+])
+async def test_today_history_uses_local_midnight(store: Database, authorization: str, llm: dict,
+        monkeypatch: pytest.MonkeyPatch, tool: str, kind: str, model_start: str, model_end: str) -> None:
+    from datetime import timezone
+    instant = datetime(2026, 10, 28, 15, 5, tzinfo=timezone.utc)
+    monkeypatch.setattr(analysis, 'local_now', lambda tz: instant.astimezone(tz))
+    stamps = ['2026-10-28T14:59:59+00:00', '2026-10-28T15:00:00+00:00',
+              '2026-10-29T14:59:59+00:00', '2026-10-29T15:00:00+00:00']
+    for index, stamp in enumerate(stamps):
+        payload = {'text': '합성기록' + str(index), 'capture_timestamp': stamp}
+        if kind == 'event':
+            payload.update(event_code='smoke_suspected', severity='warning')
+        store.insert_message('phone001', str(index), kind, payload, stamp)
+        with store.conn:
+            store.conn.execute('UPDATE messages SET received_at=? WHERE message_id=?', (stamp, str(index)))
+    args = {'device_id': 'phone001', 'start_at': model_start, 'end_at': model_end}
+    llm['replies'] = [[call(tool, json.dumps(args))], '특이사항 요약입니다.']
+    result = await run(store, authorization, '오늘 특이사항 50자 내로 요약해')
+    assert result[-1]['type'] == 'done'
+    tool_result = json.loads(llm['bodies'][1]['messages'][-1]['content'])
+    assert [row['text'] for row in tool_result['records']] == ['합성기록1', '합성기록2']
+    source = result[-1]['sources'][0]
+    assert source['start_at'] == '2026-10-29T00:00:00+09:00'
+    assert source['end_at'] == '2026-10-30T00:00:00+09:00'
+    actual_args = json.loads(llm['bodies'][1]['messages'][-2]['tool_calls'][0]['function']['arguments'])
+    assert actual_args['start_at'] == source['start_at']
+    assert actual_args['end_at'] == source['end_at']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('zone,term,start,end', [
+    ('UTC', '오늘', '2026-10-28T00:00:00+00:00', '2026-10-29T00:00:00+00:00'),
+    ('Asia/Seoul', '어제', '2026-10-28T00:00:00+09:00', '2026-10-29T00:00:00+09:00'),
+    ('America/New_York', '오늘', '2026-10-28T00:00:00-04:00', '2026-10-29T00:00:00-04:00'),
+])
+async def test_day_history_respects_request_timezone(store: Database, authorization: str, llm: dict,
+        monkeypatch: pytest.MonkeyPatch, zone: str, term: str, start: str, end: str) -> None:
+    from datetime import timezone
+    instant = datetime(2026, 10, 28, 15, 5, tzinfo=timezone.utc)
+    monkeypatch.setattr(analysis, 'local_now', lambda tz: instant.astimezone(tz))
+    llm['replies'] = [[call('get_event_history', history_args())], '기록을 확인했습니다.']
+    request = analysis.AnalysisRequest(prompt=term + ' 특이사항 요약', timezone=zone)
+    result = await collect(agent.AgentService(asyncio.Lock()).events(store, request, authorization))
+    assert result[-1]['sources'][0]['start_at'] == start
+    assert result[-1]['sources'][0]['end_at'] == end
+
+
+@pytest.mark.asyncio
+async def test_day_boundary_fixed_before_llm_wait(store: Database, authorization: str, llm: dict,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # 두 번째 시각 조회부터 다음 날이 되더라도 한 요청의 기준은 바뀌지 않는다.
+    from zoneinfo import ZoneInfo
+    first = datetime(2026, 10, 29, 23, 59, 59, tzinfo=ZoneInfo('Asia/Seoul'))
+    later = datetime(2026, 10, 30, 0, 0, 1, tzinfo=ZoneInfo('Asia/Seoul'))
+    clock = iter([first])
+    monkeypatch.setattr(analysis, 'local_now', lambda tz: next(clock, later).astimezone(tz))
+    llm['replies'] = [[call('get_event_history', history_args())], '기록을 확인했습니다.']
+    result = await run(store, authorization, '오늘 특이사항 요약해')
+    assert result[-1]['sources'][0]['start_at'] == '2026-10-29T00:00:00+09:00'
+    assert '2026-10-29T23:59:59+09:00' in llm['bodies'][0]['messages'][0]['content']
+
+
+@pytest.mark.asyncio
+async def test_last_hour_summary_combines_history_without_live_query(
+        store: Database, authorization: str, llm: dict) -> None:
+    # 모델이 도구 없이 답해도 실제 서버 조회·출처·무질의를 검증한다.
+    stamps = ['2026-10-29T10:59:59+09:00', '2026-10-29T11:00:00+09:00',
+              '2026-10-29T11:45:00+09:00', '2026-10-29T12:00:00+09:00']
+    for index, stamp in enumerate(stamps):
+        kind = 'event' if index == 2 else 'report'
+        payload = {'text': f'관찰{index}', 'capture_timestamp': stamp}
+        if kind == 'event':
+            payload.update(event_code='smoke_suspected', severity='warning')
+        store.insert_message('phone001', str(index), kind, payload, stamp)
+        with store.conn:
+            store.conn.execute('UPDATE messages SET received_at=? WHERE message_id=?', (stamp, str(index)))
+    llm['replies'] = ['작업 중 연기 의심 이벤트가 기록되었습니다.']
+    result = await run(store, authorization, '1시간 동안 일어난 일을 요약해줘')
+    assert result[-1]['type'] == 'done'
+    sources = result[-1]['sources']
+    histories = [source for source in sources if source['tool'].endswith('_history')]
+    assert {source['tool'] for source in histories} == {'get_observation_history', 'get_event_history'}
+    assert all(source['start_at'] == '2026-10-29T11:00:00+09:00' and
+               source['end_at'] == '2026-10-29T12:00:00+09:00' for source in histories)
+    data = json.loads(llm['bodies'][-1]['messages'][-1]['content'])
+    rows = [record for item in data['server_history_results'] for record in item['result']['records']]
+    assert {row['text'] for row in rows} == {'관찰1', '관찰2'}
+    assert store.conn.execute('SELECT COUNT(*) FROM queries').fetchone()[0] == 0
+    assert store.conn.execute('SELECT COUNT(*) FROM monitor_jobs').fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('count', [50, 200])
+async def test_history_answer_is_compact_and_preserves_all_source_records(
+        store: Database, authorization: str, llm: dict, count: int) -> None:
+    stamp = '2026-10-29T01:00:00+09:00'
+    for index in range(count):
+        store.insert_message('phone001', str(index), 'report',
+                             {'text': '작업자 관찰', 'capture_timestamp': stamp}, stamp)
+    with store.conn:
+        store.conn.execute('UPDATE messages SET received_at=?', (stamp,))
+    args = json.loads(history_args())
+    args['limit'] = 200
+    llm['replies'] = [[call('get_observation_history', json.dumps(args))], '작업자가 관찰되었습니다.']
+    result = await run(store, authorization, '오늘 현장 기록 요약해줘')
+    assert result[-1]['type'] == 'done' and not result[-1]['partial']
+    text = ''.join(event.get('text', '') for event in result if event['type'] == 'delta')
+    assert len(text) < 1000 and '기록 #' not in text
+    assert 'phone001' in text and '2026-10-29' in text and '불확실' in text
+    source = result[-1]['sources'][0]
+    assert source['count'] == count and len(source['observations']) == count
+    assert {row['id'] for row in source['observations']} == set(range(1, count + 1))
+    assert all(row['capture_timestamp'] == stamp for row in source['observations'])
+
+
+@pytest.mark.asyncio
+async def test_truncated_history_explicitly_marks_unseen_later_records(
+        store: Database, authorization: str, llm: dict) -> None:
+    stamp = '2026-10-29T01:00:00+09:00'
+    for index in range(65):
+        store.insert_message('phone001', str(index), 'report', {'text': f'기록{index}'}, stamp)
+    with store.conn:
+        store.conn.execute('UPDATE messages SET received_at=?', (stamp,))
+    llm['replies'] = [[call('get_observation_history', history_args())], '조회 기록을 요약했습니다.']
+    result = await run(store, authorization, '오늘 기록 요약해줘')
+    assert result[-1]['type'] == 'done' and result[-1]['partial']
+    source = result[-1]['sources'][0]
+    assert source['count'] == 50 and source['truncated']
+    text = ''.join(event.get('text', '') for event in result if event['type'] == 'delta')
+    assert '앞부분' in text and '후반' in text and '기간을 좁혀' in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('complete_range', [True, False])
+@pytest.mark.parametrize('intermediate_read', [True, False])
+async def test_complete_history_retry_resolves_only_the_same_range(
+        store: Database, authorization: str, llm: dict, complete_range: bool, intermediate_read: bool) -> None:
+    stamp = '2026-10-29T01:00:00+09:00'
+    for index in range(65):
+        store.insert_message('phone001', str(index), 'report', {'text': f'기록{index}'}, stamp)
+    with store.conn:
+        store.conn.execute('UPDATE messages SET received_at=?', (stamp,))
+    args = json.loads(history_args())
+    args['limit'] = 200
+    if not complete_range:
+        args['end_at'] = '2026-10-29T02:00:00+09:00'
+    llm['replies'] = [[call('get_observation_history', history_args())]]
+    if intermediate_read:
+        middle_args = json.loads(history_args())
+        middle_args['limit'] = 60
+        llm['replies'].append([call('get_observation_history', json.dumps(middle_args), 'middle')])
+    llm['replies'].extend([[call('get_observation_history', json.dumps(args), 'larger')], '관찰 요약입니다.'])
+    result = await run(store, authorization, '현장 기록 요약해줘')
+    assert result[-1]['type'] == 'done'
+    assert result[-1]['partial'] is (not complete_range)
+    sources = result[-1]['sources']
+    if complete_range:
+        assert len(sources) == 1 and sources[0]['count'] == 65
+        assert not sources[0]['truncated'] and len(sources[0]['observations']) == 65
+    else:
+        assert len(sources) == 2 + int(intermediate_read) and sources[0]['truncated']
+
+
+def test_history_retry_keeps_evidence_missing_from_later_read() -> None:
+    original = {'tool': 'get_observation_history', 'device_id': 'phone001',
+                'start_at': '2026-10-29T00:00:00+09:00', 'end_at': '2026-10-30T00:00:00+09:00',
+                'time_basis': 'received_at', 'truncated': True, 'observations': [{'id': 1}, {'id': 2}]}
+    sources = [original]
+    later = {**original, 'truncated': False, 'observations': [{'id': 2}]}
+    agent._remember_source(sources, later)
+    assert len(sources) == 2 and sources[0] is original
+    assert sources[0]['observations'][0]['id'] == 1

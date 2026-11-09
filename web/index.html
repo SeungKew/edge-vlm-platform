@@ -53,9 +53,9 @@
     <details class="agent-policy-details"><summary>대화 보관·참조 안내</summary><p class="muted" id="agent-policy">최근 10개 질문을 이 페이지에서만 표시합니다. 감시의 “방금 만든/그 감시”는 이 대화에서만 참조합니다. 새로고침·대화 지우기·로그아웃 시 참조가 초기화됩니다. 기록·현재 상황 질문은 장치와 기간을 적어 주세요.</p></details>
     <div id="agent-messages" role="log" aria-label="상황 분석 대화" aria-live="polite" tabindex="0">
       <div id="agent-empty">
-        <a href="/static/agent-intro.webp?v=3" target="_blank" rel="noopener" aria-label="AI 현장눈 구성 안내 이미지 크게 보기 (새 탭)" title="클릭하면 안내 이미지를 크게 볼 수 있습니다">
-          <img src="/static/agent-intro.webp?v=3" width="2400" height="1792" decoding="async"
-            alt="AI 현장눈 구성 안내: 스마트폰의 카메라와 기기 내부 VLM이 현장을 분석하고, 결과 텍스트를 서버로 전달합니다. 서버 AI와 관리자 웹에서 지능형 상황분석을 제공합니다.">
+        <a href="/static/agent-intro.webp?v=4" target="_blank" rel="noopener" aria-label="AI 현장눈 구성 안내 이미지 크게 보기 (새 탭)" title="클릭하면 안내 이미지를 크게 볼 수 있습니다">
+          <img src="/static/agent-intro.webp?v=4" width="1448" height="1086" decoding="async"
+            alt="AI 현장눈 구성 안내: 스마트폰이 기기 내부에서 영상을 분석해 텍스트만 서버로 전송하고, 서버 AI가 기록을 바탕으로 답변하며 관리자 웹에서 현장을 확인합니다. 영상 전송 없이 텍스트로 현장을 읽습니다.">
         </a>
       </div>
     </div>
@@ -81,7 +81,7 @@
     <p class="note">관찰 자료와 해석을 함께 확인하세요. 보이지 않음은 존재하지 않음을 뜻하지 않으며, 현장 안전을 보장하지 않습니다.</p>
   </section>
   <section id="monitor-panel" aria-label="예약·조건 감시">
-    <p class="note">감시 알림은 서버에 저장됩니다. 실시간 표시는 이 웹이 열려 있을 때 제공되며, 다시 열면 미확인 이력을 확인할 수 있습니다. OS 푸시·문자·메일은 제공하지 않습니다.</p>
+    <p class="note">감시 알림은 서버에 저장됩니다. 실시간 표시는 이 웹이 열려 있을 때 제공되며, 다시 열면 미확인 이력을 확인할 수 있습니다. 조건부 문자를 함께 등록하면 같은 감시 알림에서 문자 발송도 요청합니다. OS 푸시·메일은 제공하지 않습니다.</p>
     <div class="monitor-layout">
       <section class="card" aria-labelledby="monitor-jobs-heading">
         <div class="monitor-head"><h2 id="monitor-jobs-heading">감시 목록</h2>
@@ -225,6 +225,6 @@
     <button id="history-cleanup-confirm" class="danger" type="button" disabled>삭제</button>
   </div>
 </dialog>
-<script src="/static/app.js?v=20261102-event-alarms1"></script>
+<script src="/static/app.js?v=20261109-direct-monitor1"></script>
 </body>
 </html>

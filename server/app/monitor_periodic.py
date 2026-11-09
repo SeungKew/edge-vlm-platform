@@ -129,6 +129,7 @@ class PeriodicMonitor:
                     "INSERT INTO monitor_checks(check_id,job_id,generation,request_id,scheduled_at,started_at,status)"
                     " VALUES (?,?,?,?,?,?,?)", tuple(check.values()))
             check.update(device_id=row["device_id"], owner_id=row["owner_id"], condition_text=row["condition_text"],
+                         query_prompt=row["query_prompt"],
                          expires_at=row["expires_at"])
             if row["device_id"] in self.tasks or len(self.tasks) >= config.MONITOR_MAX_CONCURRENT:
                 await self._finish(check, error="DEVICE_BUSY" if row["device_id"] in self.tasks else "MONITOR_BUSY")
@@ -169,7 +170,7 @@ class PeriodicMonitor:
             timeout = max(0.001, min(self.timeout_sec, remaining, 120))
             try:
                 async with asyncio.timeout(timeout):
-                    await self.queries.submit(self.store, check["device_id"], check["condition_text"],
+                    await self.queries.submit(self.store, check["device_id"], check.get("query_prompt") or check["condition_text"],
                         max(1, math.ceil(timeout)), request_id=rid, track_result=True, guard=lambda: self._valid(check))
                     row = await self.queries.wait_result(self.store, rid)
                 metadata = self.queries.pending.get(rid, {})

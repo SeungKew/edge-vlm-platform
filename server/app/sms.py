@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from collections.abc import Callable
 
 from . import config, protocol
 from .agent_tools import ToolError
@@ -13,6 +14,7 @@ from .connections import ConnectionManager
 from .db import Database, _lock, utcnow_iso
 
 FINAL = {"sent", "failed", "expired"}
+SMS_TAG = "[AI 현장눈 알림]"
 
 
 def normalize_number(value: str) -> str:
@@ -61,7 +63,8 @@ class SmsService:
                                " WHERE device_id=? AND status IN ('pending','accepted')", (device_id,))
 
     async def submit(self, store: Database, device_id: str, to: str, text: str, *, owner: str, key: str,
-                     allow_duplicate: bool = False) -> dict:
+                     allow_duplicate: bool = False, request_id: str | None = None,
+                     deadline: datetime | None = None, before_insert: Callable[[], None] | None = None) -> dict:
         to = normalize_number(to)
         if (not isinstance(device_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", device_id)
                 or not isinstance(text, str) or not 1 <= len(text) <= 500 or not text.strip()):
@@ -75,6 +78,9 @@ class SmsService:
                 if (previous["device_id"], previous["recipient"], previous["body"]) != (device_id, to, text):
                     raise ToolError("SMS_CONFLICT", "같은 요청의 발송 장치·번호·본문을 변경할 수 없습니다.")
                 return receipt(dict(previous))
+            outgoing_text = text if text.startswith(SMS_TAG) else f"{SMS_TAG} {text}"
+            if len(outgoing_text) > 500:
+                raise ToolError("INVALID_ARGUMENT", "문자 본문은 알림 태그 포함 500자 이내여야 합니다.")
             if store.get_device(device_id) is None:
                 raise ToolError("DEVICE_NOT_FOUND", "등록된 발송 장치를 찾을 수 없습니다.")
             ws = await self.manager.get(device_id)
@@ -83,11 +89,16 @@ class SmsService:
             if not await self.manager.supports(device_id, ws, "sms_v1"):
                 raise ToolError("SMS_UNSUPPORTED", "이 연결은 SMS 확장을 지원하지 않습니다.")
             now = datetime.now(timezone.utc)
+            expires = min(now + timedelta(seconds=60), deadline) if deadline is not None else now + timedelta(seconds=60)
+            if expires <= now:
+                raise ToolError("SMS_EXPIRED", "SMS 발송 기한이 지났습니다.")
             command = {"protocol_version": "1.0", "type": "sms_send", "message_id": str(uuid.uuid4()),
-                       "device_id": device_id, "timestamp": now.isoformat(), "request_id": str(uuid.uuid4()),
-                       "payload": {"to": to, "text": text, "expires_at": (now + timedelta(seconds=60)).isoformat()}}
+                       "device_id": device_id, "timestamp": now.isoformat(), "request_id": request_id or str(uuid.uuid4()),
+                       "payload": {"to": to, "text": outgoing_text, "expires_at": expires.isoformat()}}
             # Shared DB lock covers policy checks and insertion atomically, including other service instances.
             with _lock, store.conn:
+                if before_insert is not None:
+                    before_insert()
                 previous = store.conn.execute("SELECT * FROM sms_requests WHERE owner_id=? AND request_key=?",
                                               (owner, key)).fetchone()
                 if previous is not None:

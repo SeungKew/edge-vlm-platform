@@ -70,7 +70,7 @@ async def test_history_then_current_obstacle(authorization: str, llm: dict) -> N
     assert events[-1]["type"] == "done"
     assert [s["tool"] for s in events[-1]["sources"]] == ["get_devices", "get_observation_history", "request_visual_analysis"]
     assert len(ws.messages) == 1 and ws.messages[0]["payload"]["capture_mode"] == "fresh_frame"
-    assert "2026-10-29T10:00:00+09:00" in answer(events) and "2026-10-29T12:00:00+09:00" in answer(events)
+    assert "2026-10-29 10:00:00 +0900 (Asia/Seoul)" in answer(events) and "2026-10-29 12:00:00 +0900 (Asia/Seoul)" in answer(events)
     assert not service.pending
 
 
@@ -162,7 +162,9 @@ async def test_same_capture_is_not_independent_confirmation(authorization: str, 
 
 
 @pytest.mark.asyncio
-async def test_third_visual_call_stops_with_partial_evidence(authorization: str, llm: dict) -> None:
+async def test_third_visual_call_stops_with_partial_evidence(
+        authorization: str, llm: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "AGENT_MAX_VISUAL_CALLS", 2)
     db, service, _ = await environment()
     ws = await connect(db, service, "phone001", "작업자 1명")
     llm["replies"] = [[call("request_visual_analysis", visual(), str(i))] for i in range(3)]

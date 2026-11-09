@@ -10,6 +10,7 @@ from .agent_monitor import devices_in_prompt
 from .agent_tools import ToolError, ToolModel, _authorize
 from .db import Database
 from .sms import SmsService, normalize_number
+from .agent_language import RequestMeaning, instruction_text, recipient_numbers, sms_quotes
 
 
 class SendSmsArgs(ToolModel):
@@ -39,16 +40,14 @@ class SmsStatusArgs(ToolModel):
 
 
 SMS_TOOL_SCHEMAS = {
-    "send_sms": (SendSmsArgs, "사용자가 지금 발송하라고 명시한 SMS 한 건을 스마트폰에서 보냅니다. 현재 사용자 지시의 단일 수신번호만 허용합니다. 발송 장치 생략 시 서버가 접속된 SMS 지원 폰 중 이름순 첫 장치를 선택합니다. 특정 장치를 명시하면 그 장치만 사용하세요. 본문은 1~500자이며 인용 본문은 그대로 사용하세요. 조건부/예약 발송은 아직 지원하지 않습니다. pending/accepted/unknown은 발송 성공이 아니며 절대 자동 재시도하지 마세요."),
+    "send_sms": (SendSmsArgs, "사용자가 지금 발송하라고 명시한 SMS 한 건을 스마트폰에서 보냅니다. 현재 사용자 지시의 단일 수신번호만 허용합니다. 발송 장치 생략 시 서버가 접속된 SMS 지원 폰 중 이름순 첫 장치를 선택합니다. 특정 장치를 명시하면 그 장치만 사용하세요. 본문은 1~500자이며 인용 본문은 그대로 사용하세요. 조건부 감시 SMS는 create_monitor_job의 sms_action으로 등록하세요. 이 도구로 예약 발송하지 마세요. pending/accepted/unknown은 발송 성공이 아니며 절대 자동 재시도하지 마세요."),
     "get_sms_status": (SmsStatusArgs, "현재 관리자의 SMS request_id로 실제 발송 상태를 조회합니다. sent도 수신자 도착/열람 보장이 아닙니다. unknown이면 재발송하지 말고 결과 미확인으로 안내하세요."),
 }
 
 
 def immediate_sms_intent(prompt: str) -> bool:
     instruction = re.sub(r'["“][^"”]*["”]|[\'‘][^\'’]*[\'’]', "", prompt)
-    has_number = bool(re.search(
-        r"(?<![A-Za-z0-9_+])(?:010-?[0-9]{4}-?[0-9]{4}|\+[1-9][0-9]{1,14})(?![A-Za-z0-9_-])",
-        instruction))
+    has_number = bool(recipient_numbers(prompt))
     return ((bool(re.search(r"SMS|문자", instruction, re.I)) or has_number)
             and bool(re.search(r"(?:보내|전송|발송|전달)\s*(?:해\s*)?(?:줘|주세요|라|해|부탁)|보내[.!]?\s*$", instruction))
             and not bool(re.search(r"하지\s*(?:마|말|않)|보내지|말고|방법|예시|설명|가정|인용|가능한지|가능해|가능하|수\s*있|"
@@ -63,6 +62,7 @@ class SmsTools:
         self.authorization = authorization
         self.prompt = prompt
         self.key = key
+        self.meaning: RequestMeaning | None = None
 
     def _owner(self) -> str:
         _authorize(self.authorization)
@@ -72,7 +72,8 @@ class SmsTools:
         """Resolve from trusted user text and live sockets; never substitute an explicit ID."""
         self._owner()
         devices = self.store.list_devices()
-        explicit = devices_in_prompt(self.prompt, devices)
+        explicit = ({self.meaning.sms_device_id} if self.meaning and self.meaning.sms_device_id else
+                    devices_in_prompt(self.prompt, devices))
         if explicit:
             if len(explicit) == 1:
                 return next(iter(explicit))
@@ -105,18 +106,16 @@ class SmsTools:
         owner = self._owner()
         if self.service is None:
             raise ToolError("TOOL_UNAVAILABLE", "SMS 서비스를 사용할 수 없습니다.")
-        if not immediate_sms_intent(self.prompt):
-            raise ToolError("SMS_CLARIFY", "지금 보낼 문자·수신번호·발송 장치를 명시해 주세요. 조건부 SMS 자동 발송은 아직 지원하지 않습니다.")
+        if not (self.meaning.sms_mode == 'immediate' if self.meaning else immediate_sms_intent(self.prompt)):
+            raise ToolError("SMS_CLARIFY", "지금 보낼 문자·수신번호·발송 장치를 명시해 주세요. 조건부 문자는 감시 작업의 sms_action으로 등록해 주세요.")
         number = normalize_number(to)
-        numbers = set()
-        for match in re.finditer(r"(?<![A-Za-z0-9_+])(?:010-?[0-9]{4}-?[0-9]{4}|\+[1-9][0-9]{1,14})(?![A-Za-z0-9_-])", self.prompt):
-            numbers.add(normalize_number(match.group()))
+        numbers = recipient_numbers(self.prompt)
         if numbers != {number}:
             raise ToolError("SMS_CLARIFY", "현재 사용자 지시에 수신번호를 하나만 명시해 주세요.")
         if await self.resolve_device() != device_id:
             raise ToolError("SMS_CLARIFY", "발송할 스마트폰을 하나로 지정해 주세요.")
-        quoted = re.findall(r'["“]([^"”]+)["”]|[\'‘]([^\'’]+)[\'’]', self.prompt)
-        if quoted and text not in {part for pair in quoted for part in pair if part}:
+        bodies = sms_quotes(self.prompt)
+        if bodies and (len(bodies) != 1 or text != bodies[0]):
             raise ToolError("SMS_CLARIFY", "사용자가 인용한 문자 본문을 그대로 사용하세요.")
         duplicate_consent = bool(re.search(r"중복\s*(?:발송\s*)?가능성(?:을|에)?\s*(?:감수|동의|확인)", self.prompt))
         return await self.service.submit(self.store, device_id, number, text, owner=owner, key=self.key,

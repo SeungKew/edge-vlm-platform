@@ -15,7 +15,8 @@ from server.app.monitor_jobs import MonitorService
 from .test_agent import authorization, store, llm, call, collect
 
 
-PROMPT = "앞으로 3시간 동안 1번 현장에서 사람이 나타나면 알려줘."
+# 명확한 나타나면 요청은 직접 등록 시험이 담당한다. 여기서는 native 경로를 유지한다.
+PROMPT = "앞으로 3시간 동안 1번 현장에서 사람이 발견되면 알려줘."
 PERIODIC_PROMPT = "3분 마다 phone001에서 사람이 감지되는지 확인해서 알려줘. 종료는 30분 동안만."
 
 
@@ -83,6 +84,9 @@ def test_registered_tools_and_service_results(store: Database, authorization: st
     ("앞으로 48시간 동안 1번 현장에서 사람이 나타나면 알려줘.", {"duration_seconds": 172800}),
 ])
 def test_missing_or_invented_arguments_never_create(store: Database, authorization: str, prompt: str, changes: dict) -> None:
+    # 장치 생략은 현재 연결 장치 전체가 기본 대상이다. 연결이 없으면 등록 불가.
+    if prompt == "앞으로 3시간 동안 사람이 나타나면 알려줘.":
+        store.set_offline("phone001")
     with pytest.raises(ToolError):
         tools(store, authorization, prompt).execute("create_monitor_job", args(**changes))
     assert store.conn.execute("SELECT count(*) FROM monitor_jobs").fetchone()[0] == 0
@@ -373,14 +377,16 @@ def test_partial_bulk_and_bounded_read_result(store: Database, authorization: st
 @pytest.mark.asyncio
 async def test_general_event_alert_question_preserves_existing_answer(store: Database, authorization: str, llm: dict) -> None:
     from .test_agent import history_args
+    # llm 기준 현재는 10/29이므로 어제 질문의 실제 자료도 10/28에 둔다.
     store.insert_message("phone001", str(uuid4()), "event", {"text": "기존 이벤트 알림", "event_code": "person_present",
-                         "severity": "info", "capture_timestamp": "2026-10-29T01:00:00Z"}, "2026-10-29T01:00:00Z")
+                         "severity": "info", "capture_timestamp": "2026-10-28T01:00:00Z"}, "2026-10-28T01:00:00Z")
     with store.conn:
-        store.conn.execute("UPDATE messages SET received_at='2026-10-29T01:00:00+00:00'")
+        store.conn.execute("UPDATE messages SET received_at='2026-10-28T01:00:00+00:00'")
     llm["replies"] = [[call("get_event_history", history_args())], "기존 이벤트 알림이 관찰됐습니다."]
     result = await collect(agent.AgentService(asyncio.Lock()).events(store, AgentRequest(prompt="어제 발생한 알림을 알려줘."), authorization))
     assert result[-1]["type"] == "done"
     assert "기존 이벤트 알림이 관찰" in "".join(e.get("text", "") for e in result if e["type"] == "delta")
+    assert result[-1]['sources'][0]['start_at'] == '2026-10-28T00:00:00+09:00'
 
 
 @pytest.mark.parametrize("prompt,expected", [
@@ -459,3 +465,125 @@ async def test_start_without_details_gets_clarification_not_rejection(
     assert "감시 등록 지시가 없습니다" not in text
     assert "감시가 등록되지 않았습니다" in text and "장치" in text
     assert not MonitorService(store).list(authorization)
+
+
+@pytest.mark.asyncio
+async def test_descriptive_periodic_request_preserves_vlm_question(store: Database, authorization: str, llm: dict,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timedelta
+    from server.app import monitor_jobs
+    from server.app.connections import ConnectionManager
+    from server.app.monitor_evaluator import ConditionEvaluator, Decision
+    from server.app.monitor_periodic import PeriodicMonitor
+    from server.app.queries import QueryService
+    from .test_monitor_periodic import Socket, connect, settle
+
+    question = '현재 화면에서 통로에 어떤 물체가 있는지 종류와 위치를 설명해 주세요. 없거나 판별이 어려우면 알려 주세요.'
+    condition = '통로에 물체가 감지됨'
+    values = args(condition_text=condition, mode='periodic_query', interval_seconds=300,
+                  duration_seconds=10800, query_prompt=question)
+    llm['replies'] = [[call('create_monitor_job', json.dumps(values))], '등록했습니다.']
+    llm['meanings'] = [{'monitor_action': 'create', 'device_id': 'phone001',
+                        'duration_seconds': 10800, 'interval_seconds': 300}]
+    prompt = '5분 주기로 3시간 동안 통로에 물체가 뭐가 있는지 알려줘'
+    result = await collect(agent.AgentService(asyncio.Lock()).events(store, AgentRequest(prompt=prompt), authorization))
+    assert result[-1]['type'] == 'done'
+    assert question in ''.join(event.get('text', '') for event in result if event['type'] == 'delta')
+    item = MonitorService(store).list(authorization)[0]
+    assert item['query_prompt'] == question and item['condition_text'] == condition
+    assert item['interval_seconds'] == 300
+    assert (datetime.fromisoformat(item['expires_at']) - datetime.fromisoformat(item['starts_at'])).total_seconds() == 10800
+    clock = [datetime.fromisoformat(item['starts_at']) + timedelta(seconds=300)]
+    monkeypatch.setattr(monitor_jobs, 'utcnow', lambda: clock[0])
+    judged = []
+
+    async def judge(self: ConditionEvaluator, actual: str, obs: object) -> Decision:
+        judged.append(actual)
+        return Decision(match='true', evidence='통로가 막혔습니다.', reason='synthetic')
+
+    monkeypatch.setattr(ConditionEvaluator, 'judge', judge)
+    queries = QueryService(ConnectionManager())
+    runner = PeriodicMonitor(store, queries, asyncio.Lock(), timeout_sec=1)
+    ctx = {'store': store, 'clock': clock, 'service': queries, 'runner': runner}
+    ws = Socket(ctx)
+    await connect(ctx, ws)
+    await runner.tick()
+    await settle(ctx)
+    assert ws.messages[0]['payload']['prompt'] == question
+    assert judged == [condition]
+
+
+def test_plain_create_requires_tool_with_resolved_device(store: Database, authorization: str) -> None:
+    store.upsert_device('phone002', 'synthetic-offline')
+    monitor = tools(store, authorization, PROMPT)
+    assert monitor.required_change() == ('create_monitor_job', 'phone001')
+
+
+@pytest.mark.asyncio
+async def test_plain_create_does_not_drift_after_device_lookup(store: Database, authorization: str,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from openai import AsyncOpenAI
+    from datetime import datetime
+    store.upsert_device('phone002', 'synthetic-offline')
+    monkeypatch.setattr(config, 'LOCAL_LLM_API_KEY', 'synthetic-key')
+    monkeypatch.setattr(config, 'AGENT_LLM_TIMEOUT_SEC', 0.1)
+    monkeypatch.setattr(config, 'AGENT_TIMEOUT_SEC', 2)
+    bodies = []
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith('/models'):
+            return httpx.Response(200, json={'data': [{'id': config.LOCAL_LLM_MODEL}]})
+        body = json.loads(request.content)
+        bodies.append(body)
+        if len(bodies) == 1:
+            message, finish = {'role': 'assistant', 'tool_calls': [call('get_devices')]}, 'tool_calls'
+        elif len(bodies) == 2:
+            # 자유 도구 선택에서는 모델이 다른 계획을 고민하다 시간 초과되는 반례다.
+            if body['tool_choice'] != {'type': 'function', 'function': {'name': 'create_monitor_job'}}:
+                await asyncio.sleep(0.3)
+            message, finish = {'role': 'assistant', 'tool_calls': [call('create_monitor_job', json.dumps(args()), 'register')]}, 'tool_calls'
+        else:
+            message, finish = {'role': 'assistant', 'content': '등록했습니다.'}, 'stop'
+        return httpx.Response(200, json={'id': 'synthetic', 'object': 'chat.completion', 'created': 0,
+            'model': config.LOCAL_LLM_MODEL, 'choices': [{'index': 0, 'message': message, 'finish_reason': finish}]})
+
+    def client() -> AsyncOpenAI:
+        return AsyncOpenAI(api_key='synthetic-key', base_url='http://llm.test/v1', max_retries=0,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+
+    monkeypatch.setattr(analysis, 'new_client', client)
+    result = await collect(agent.AgentService(asyncio.Lock()).events(store, AgentRequest(prompt=PROMPT), authorization))
+    assert result[-1]['type'] == 'done'
+    item = MonitorService(store).list(authorization)[0]
+    assert item['device_id'] == 'phone001' and item['mode'] == 'event_driven'
+    assert item['sms_action'] is None
+    assert (datetime.fromisoformat(item['expires_at']) - datetime.fromisoformat(item['starts_at'])).total_seconds() == 10800
+    for body in bodies[:2]:
+        assert body['tool_choice']['function']['name'] == 'create_monitor_job'
+        definition = next(tool['function'] for tool in body['tools'] if tool['function']['name'] == 'create_monitor_job')
+        assert definition['parameters']['properties']['device_id']['enum'] == ['phone001']
+        assert '이번 요청은 조건부 SMS를 포함한 감시 등록입니다' not in body['messages'][0]['content']
+    assert store.conn.execute('SELECT COUNT(*) FROM queries').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('prompt', [
+    '1번 현장에서 사람이 나타나면 알려줘.',
+    '앞으로 3시간 동안 사람이 나타나면 알려줘.',
+    '앞으로 3시간 동안 1번 현장과 2번 현장에서 사람이 나타나면 알려줘.',
+    '앞으로 3시간 동안 9번 현장에서 사람이 나타나면 알려줘.',
+    '앞으로 3시간 동안 1번 현장 감시 등록하지 마.',
+    '앞으로 3시간 동안 1번 현장에서 사람 감시를 등록하는 방법을 설명해줘.',
+    '"앞으로 3시간 동안 1번 현장에서 사람이 나타나면 알려줘"라는 예시를 설명해줘.',
+])
+def test_plain_create_not_forced_without_valid_request(store: Database, authorization: str, prompt: str) -> None:
+    if prompt == '앞으로 3시간 동안 사람이 나타나면 알려줘.':
+        store.set_offline("phone001")
+    store.upsert_device('phone002', 'synthetic')
+    assert tools(store, authorization, prompt).required_change() is None
+    assert MonitorService(store).list(authorization) == []
+
+
+def test_plain_create_ambiguous_name_is_not_forced(store: Database, authorization: str) -> None:
+    store.upsert_device('phone002', 'synthetic', name='1번 현장')
+    assert tools(store, authorization, PROMPT).required_change() is None

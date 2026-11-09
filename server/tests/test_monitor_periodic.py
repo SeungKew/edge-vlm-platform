@@ -398,6 +398,40 @@ def test_scheduler_start_failure_cleans_other_lifespan_tasks(tmp_path: Path,
 
 
 @pytest.mark.asyncio
+async def test_separate_query_prompt_and_condition(ctx: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    condition = '통로에 물체가 감지됨'
+    question = '통로에 어떤 물체가 있는지 종류와 위치를 설명해 주세요.'
+    seen = []
+
+    async def judge(self: ConditionEvaluator, actual: str, obs: object) -> Decision:
+        seen.append(actual)
+        return Decision(match='true', evidence='통로가 막혔습니다.', reason='synthetic')
+
+    monkeypatch.setattr(ConditionEvaluator, 'judge', judge)
+    item = job(ctx, condition_text=condition, query_prompt=question, interval_seconds=300, duration_seconds=10800)
+    ws = Socket(ctx)
+    await connect(ctx, ws)
+    ctx['clock'][0] += timedelta(seconds=300)
+    await ctx['runner'].tick()
+    await settle(ctx)
+    assert ws.messages[0]['payload']['prompt'] == question
+    assert ws.messages[0]['payload']['capture_mode'] == 'fresh_frame'
+    assert seen == [condition]
+    assert ctx['jobs'].get(item['job_id'], None)['query_prompt'] == question
+
+
+@pytest.mark.asyncio
+async def test_legacy_job_still_uses_condition(ctx: dict, match: None) -> None:
+    item = job(ctx)
+    ws = Socket(ctx)
+    await connect(ctx, ws)
+    ctx['clock'][0] += timedelta(seconds=30)
+    await ctx['runner'].tick()
+    await settle(ctx)
+    assert ws.messages[0]['payload']['prompt'] == item['condition_text']
+
+
+@pytest.mark.asyncio
 async def test_scheduler_routine_logs_hidden_but_warnings_retained(ctx: dict, caplog: pytest.LogCaptureFixture) -> None:
     import logging
     from apscheduler.events import EVENT_JOB_EXECUTED

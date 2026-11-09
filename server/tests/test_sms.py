@@ -54,6 +54,32 @@ def result(command: dict, status: str = "sent") -> dict:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("body,expected", [
+    ("합성 알림", "[AI 현장눈 알림] 합성 알림"),
+    ("[AI 현장눈 알림] 합성 알림", "[AI 현장눈 알림] 합성 알림"),
+    ("가" * (500 - len("[AI 현장눈 알림] ")), "[AI 현장눈 알림] " + "가" * (500 - len("[AI 현장눈 알림] "))),
+], ids=["plain", "already-tagged", "500-characters"])
+async def test_sms_sender_tag(body: str, expected: str) -> None:
+    store, service, ws = await environment()
+    first = await service.submit(store, "phone001", "+821023773999", body, owner="admin", key="tag")
+    assert ws.messages[0]["payload"]["text"] == expected
+    assert store.conn.execute("SELECT body FROM sms_requests").fetchone()[0] == body
+    assert (await service.submit(store, "phone001", "+821023773999", body, owner="admin", key="tag"))["request_id"] == first["request_id"]
+    assert len(ws.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_sms_sender_tag_overflow_does_not_dispatch() -> None:
+    store, service, ws = await environment()
+    with pytest.raises(ToolError, match="태그 포함") as exc:
+        await service.submit(store, "phone001", "+821023773999", "가" * (501 - len("[AI 현장눈 알림] ")),
+                             owner="admin", key="overflow")
+    assert exc.value.code == "INVALID_ARGUMENT"
+    assert ws.messages == []
+    assert store.conn.execute("SELECT COUNT(*) FROM sms_requests").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
 async def test_dispatch_idempotency_owner_and_restart() -> None:
     store, service, ws = await environment()
     first = await submit(store, service)

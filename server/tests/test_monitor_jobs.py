@@ -321,3 +321,74 @@ def test_history_wipe_preserves_job(setup: dict) -> None:
     c, h = setup["client"], setup["headers"]
     assert c.delete("/api/v1/messages", headers=h).status_code == 200
     assert c.get(f"{BASE}/{job['job_id']}", headers=h).json() == job
+
+
+def test_query_prompt_persistence_and_idempotency(setup: dict) -> None:
+    payload = body(mode='periodic_query', interval_seconds=300, duration_seconds=10800,
+                   query_prompt=' 통로에 어떤 물체가 있는지 설명해 주세요. ')
+    first = create(setup, payload, 'separate-prompt')
+    assert first.status_code == 201, first.text
+    item = first.json()
+    assert item['query_prompt'] == payload['query_prompt'].strip()
+    assert create(setup, payload, 'separate-prompt').status_code == 200
+    assert create(setup, {**payload, 'query_prompt': '다른 질문'}, 'separate-prompt').status_code == 409
+    reopened = Database(setup['db_path'])
+    try:
+        assert reopened.conn.execute('SELECT query_prompt FROM monitor_jobs WHERE job_id=?', (item['job_id'],)).fetchone()[0] == item['query_prompt']
+    finally:
+        reopened.conn.close()
+
+
+@pytest.mark.parametrize('value', ['', '   ', 'x'*2001, 123])
+def test_invalid_query_prompt(setup: dict, value: object) -> None:
+    assert create(setup, body(mode='periodic_query', interval_seconds=300, query_prompt=value)).status_code == 422
+
+
+def test_event_driven_rejects_query_prompt(setup: dict) -> None:
+    assert create(setup, body(query_prompt='질문')).status_code == 422
+
+
+def test_legacy_query_prompt_migration_and_request_hash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hashlib
+    import json
+    from server.app.monitor_jobs import MonitorCreate, MonitorService
+    monkeypatch.setattr(config, 'REQUIRE_ADMIN_AUTH', False)
+    path = str(tmp_path / 'legacy-prompt.db')
+    store = Database(path)
+    store.upsert_device('phone001', 'synthetic')
+    request = MonitorCreate(**body(mode='periodic_query', interval_seconds=300))
+    item, _ = MonitorService(store).create(request, 'old-key', None)
+    legacy_values = request.model_dump(mode='json', exclude={'query_prompt', 'sms_action'})
+    old_hash = hashlib.sha256(json.dumps(legacy_values, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+    # E-30보다 이전인 컬럼 없는 DB를 재개방한다.
+    with store.conn:
+        store.conn.execute('UPDATE monitor_jobs SET request_hash=?', (old_hash,))
+        store.conn.execute('ALTER TABLE monitor_jobs DROP COLUMN query_prompt')
+    store.conn.close()
+    reopened = Database(path)
+    try:
+        service = MonitorService(reopened)
+        assert service.get(item['job_id'], None)['query_prompt'] is None
+        for request in (request, MonitorCreate(**body(mode='periodic_query', interval_seconds=300, query_prompt=None))):
+            same, created = service.create(request, 'old-key', None)
+            assert not created and same['job_id'] == item['job_id']
+        assert reopened.conn.execute('SELECT request_hash FROM monitor_jobs').fetchone()[0] == old_hash
+    finally:
+        reopened.conn.close()
+
+
+@pytest.mark.parametrize('question', ['010-0000-0000으로 보내주세요', '+821000000000', '010 0000 0000', '문자 본문: 통로에 상자가 발견되었습니다.'])
+def test_query_prompt_rejects_sms_recipient_and_body(question: str) -> None:
+    from pydantic import ValidationError
+    from server.app.monitor_jobs import MonitorCreate
+    with pytest.raises(ValidationError):
+        MonitorCreate(**body(mode='periodic_query', interval_seconds=300, query_prompt=question,
+            sms_action={'device_id': 'phone001', 'to': '010-0000-0000', 'text': '통로에 상자가 발견되었습니다.'}))
+
+
+def test_query_prompt_separate_from_sms_action() -> None:
+    from server.app.monitor_jobs import MonitorCreate
+    request = MonitorCreate(**body(mode='periodic_query', interval_seconds=300, query_prompt='통로에 있는 물체를 설명해 주세요.',
+        sms_action={'device_id': 'phone001', 'to': '010-0000-0000', 'text': '통로에 상자가 발견되었습니다.'}))
+    assert request.query_prompt == '통로에 있는 물체를 설명해 주세요.'
+    assert '010' not in request.query_prompt and request.sms_action.text not in request.query_prompt

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -17,6 +17,9 @@ from .agent_tools import AgentTools, ToolError, ToolModel
 from .db import Database
 from .monitor_jobs import MonitorCreate, MonitorService, relative_seconds, utcnow
 from .monitor_alerts import MonitorAlerts
+from .monitor_sms import conditional_sms, validate_instruction
+from .agent_language import RequestMeaning, instruction_text
+from .sms import normalize_number
 
 
 class AgentRequest(AnalysisRequest):
@@ -50,7 +53,7 @@ class ListAlertsArgs(ToolModel):
 
 
 MONITOR_TOOL_SCHEMAS = {
-    "create_monitor_job": (CreateJobArgs, "감시를 실제 등록합니다. 사용자가 명시한 등록 장치와 감시 종료 기간이 필수입니다. 모호하면 먼저 질문하세요. 기본 event_driven, 'N초/분마다'가 명시된 경우만 periodic_query입니다. owner_id/중복 키는 서버가 정합니다."),
+    "create_monitor_job": (CreateJobArgs, "감시를 실제 등록합니다. 감시 종료 기간이 필수입니다. 장치 생략 시 서버가 확인한 현재 연결 장치 각각에 등록하며 서버의 device_id 지정을 따르세요. 조건부 문자 지시가 있으면 sms_action에 발송 device_id/to/text를 반드시 함께 저장하세요. text는 인용 시 그대로, 비인용 시 사용자 뜻을 보존해 작성하고 본문 생략 시 장치·감시 조건 기반 알림 문장으로 작성하세요. 설정 없이 감시만 등록하지 마세요. 모호하면 먼저 질문하세요. 기본 event_driven, 'N초/분마다'가 명시된 경우만 periodic_query입니다. periodic_query는 query_prompt에 사용자가 원하는 관찰 질문을 작성하세요. 무엇이 있는지 묻는 요청을 감지됨 같은 단정문으로 바꾸지 마세요. condition_text는 서버 알림 판단용이며 별도로 유지합니다. query_prompt에는 SMS 번호/본문이나 예약·발송 지시를 넣지 마세요. owner_id/중복 키는 서버가 정합니다."),
     "list_monitor_jobs": (ListJobsArgs, "현재 관리자의 실제 감시 목록을 조회합니다. 여러 대상이면 임의 변경하지 말고 질문하세요. 실행 중은 status=active입니다."),
     "get_monitor_job": (JobTargetArgs, "현재 관리자의 감시 상세입니다. job_id가 없으면 이 대화의 확인된 최근 감시만 참조합니다."),
     "pause_monitor_job": (JobTargetArgs, "사용자가 지시한 단일 감시를 일시정지합니다. 모호한 대상은 질문하고 다수 변경은 확인을 받으세요."),
@@ -63,6 +66,7 @@ MONITOR_TOOL_SCHEMAS = {
 
 @dataclass
 class MonitorContext:
+    last_prompt: str | None = field(default=None, repr=False)
     last_job: str | None = None
     last_created: str | None = None
     pending_action: str | None = None
@@ -72,6 +76,7 @@ class MonitorContext:
 
 
 def intent(prompt: str) -> str | None:
+    prompt = instruction_text(prompt)
     if re.search(r"하지\s*(?:마|말|않)|(?:지우|지워주)지\s*(?:마|말|않)|말고|(?:취소|등록|삭제|지우기)\s*안|방법|예시|설명|가정|요약|인용", prompt):
         return None
     if (re.search(r"(?:할|될)\s*수\s*있(?:어|나|나요|습니까)\s*\??", prompt)
@@ -88,6 +93,8 @@ def intent(prompt: str) -> str | None:
                       r"설정\s*(?:해|하|할)|세팅\s*(?:해|하|할)|감시\s*(?:좀\s*)?해\s*(?:줘|주세요|달라|줄래)", prompt)
                 and not re.search(r"등록한|등록된|만든|시작한|시작된|설정한|설정된|걸어둔", prompt)):
             return "create"
+    if conditional_sms(prompt) and re.search(r"[1-9][0-9]*\s*(?:시간|분|초)\s*(?:마다|간격)", prompt):
+        return "create"
     if not marker and re.search(r"현재|지금|지난|어제|기록", prompt):
         return None
     if (re.search(r"(?<![-\d.])[1-9][0-9]*\s*(?:시간|분|초)\s*(?:마다|간격)", prompt)
@@ -99,6 +106,7 @@ def intent(prompt: str) -> str | None:
 
 
 def devices_in_prompt(prompt: str, devices: list[dict]) -> set[str]:
+    prompt = instruction_text(prompt)
     found: set[str] = set()
     compact = re.sub(r"\s+", "", prompt)
     for device in devices:
@@ -108,10 +116,27 @@ def devices_in_prompt(prompt: str, devices: list[dict]) -> set[str]:
         name = re.sub(r"\s+", "", device.get("name") or "")
         if name and name in compact:
             found.add(did)
-    for number in re.findall(r"(?<!\d)([1-9][0-9]{0,3})번\s*(?:현장|장치|기기|스마트폰)", prompt):
+    for number in re.findall(r"(?<!\d)([1-9][0-9]{0,3})번\s*(?:현장|장치|기기|스마트폰|폰)", prompt):
         candidates = [d["device_id"] for d in devices if re.fullmatch("phone0*" + number, d["device_id"])]
         found.update(candidates)
     return found
+
+
+def explicit_person_alert(prompt: str) -> tuple[int, str | None, str | None] | None:
+    """Match only the complete, explicit person-appearance notification request."""
+    match = re.fullmatch(
+        r"\s*(?:(?P<before>[^.!?\n]+?)에서\s*)?"
+        r"앞으로\s*(?P<amount>[1-9][0-9]*)\s*(?P<unit>시간|분|초)\s*동안\s*"
+        r"(?:(?P<after>[^.!?\n]+?)에서\s*)?사람이\s*나타나면\s*"
+        r"(?:(?:알려\s*(?:줘|주세요)\s*[.!?]?\s*)?"
+        r"(?P<number>010[-\s]?[0-9]{4}[-\s]?[0-9]{4}|\+[1-9][0-9]{1,14})\s*(?:으로|로)\s*)?"
+        r"알려\s*(?:줘|주세요)\s*[.!?]?\s*", prompt)
+    if match is None or (match['before'] is not None and match['after'] is not None):
+        return None
+    seconds = int(match['amount']) * {'시간': 3600, '분': 60, '초': 1}[match['unit']]
+    number = normalize_number(re.sub(r'\s+', '', match['number'])) if match['number'] else None
+    target = match['before'] or match['after']
+    return seconds, number, target.strip() if target is not None else None
 
 
 def explicit_period(prompt: str) -> int | None:
@@ -130,7 +155,11 @@ class MonitorTools:
         self.jobs, self.alerts = MonitorService(store), MonitorAlerts(store)
         self.inventory = AgentTools(store)
         self.prompt, self.context, self.turn_id = prompt, context, turn_id
+        self.command = instruction_text(prompt)
+        self.meaning: RequestMeaning | None = None
+        self.default_creation_targets: tuple[str, ...] | None = None
         self.kind = intent(prompt)
+        prompt = self.command
         self.bulk_ids: tuple[str, ...] = ()
         self.delete_plan: dict | None = None
         self.delete_result: dict | None = None
@@ -141,7 +170,8 @@ class MonitorTools:
         if context.pending_action == 'delete':
             if delete_confirmation:
                 self.kind, self.delete_plan = 'delete', context.pending_delete
-            context.pending_action, context.pending_ids, context.pending_delete = None, (), None
+            if delete_confirmation or self.kind not in (None, 'read') or re.search(r'아니|거절|하지|말고|않|지\s*마', prompt):
+                context.pending_action, context.pending_ids, context.pending_delete = None, (), None
         elif context.pending_action:
             explicit_action = next((action for action, pattern in (
                 ("delete", r"삭제|지워|지우"), ("cancel", r"취소"), ("pause", r"정지|중지"), ("resume", r"재개|다시\s*시작"))
@@ -151,9 +181,30 @@ class MonitorTools:
                     and explicit_action in (None, context.pending_action)
                     and not re.search(r"하지|말고|않|아니|거절", prompt)):
                 self.kind, self.bulk_ids = context.pending_action, context.pending_ids
-            context.pending_action, context.pending_ids = None, ()
+            if self.bulk_ids or self.kind not in (None, 'read') or re.search(r'아니|거절|하지|말고|않|지\s*마', prompt):
+                context.pending_action, context.pending_ids = None, ()
         self.results: list[tuple[str, dict]] = []
         self.last_error: str | None = None
+
+    def apply_meaning(self, meaning: RequestMeaning) -> None:
+        if (self.kind in {'create', 'pause', 'resume', 'cancel', 'delete'}
+                and meaning.monitor_action is not None and meaning.monitor_action != self.kind):
+            raise ToolError('TOOL_NOT_ALLOWED', '명시된 감시 작업을 다른 작업으로 변경할 수 없습니다.')
+        self.meaning = meaning
+        if meaning.monitor_action is not None:
+            self.kind = meaning.monitor_action
+        pending = self.context.pending_action
+        if pending and meaning.confirmation == 'confirm':
+            if meaning.monitor_action not in (None, pending) or meaning.device_id is not None or meaning.delete_scope is not None:
+                raise ToolError('MONITOR_CLARIFY', '확인 대기 중인 대상과 범위를 변경할 수 없습니다.')
+            self.kind = pending
+            if pending == 'delete':
+                self.delete_plan = self.context.pending_delete
+            else:
+                self.bulk_ids = self.context.pending_ids
+            self.context.pending_action, self.context.pending_ids, self.context.pending_delete = None, (), None
+        elif pending and meaning.confirmation == 'reject':
+            self.context.pending_action, self.context.pending_ids, self.context.pending_delete = None, (), None
 
     @property
     def active(self) -> bool:
@@ -168,17 +219,32 @@ class MonitorTools:
         return (" 이번 대화의 서버 확인 감시 참조(권한은 Tool에서 재검증): "
                 + "방금 만든/등록한=" + (self.context.last_created or "없음")
                 + "; 그 감시=" + (self.context.last_job or "없음")
-                + "; 확인을 요청한 대상: " + ",".join(self.context.pending_ids or self.bulk_ids)) if self.active else ""
+                + "; 확인 대기 작업: " + (self.context.pending_action or "없음")
+                + "; 확인을 요청한 대상: " + ",".join(self.context.pending_ids or self.bulk_ids)) if self.active or self.context.pending_action else ""
 
     def required_change(self) -> tuple[str, str | None] | None:
-        """Select a native tool only for an explicit, server-resolved single change."""
+        """Select the next native tool for a server-resolved monitor change."""
         if self.kind == 'delete':
             return 'delete_monitor_jobs', None
+        if self.kind == 'create':
+            period = self.meaning.duration_seconds if self.meaning else explicit_period(self.command)
+            try:
+                devices = self._devices()
+            except ToolError:
+                devices = set()
+            # 누락된 대상/기간을 만들지 않고, 확인된 일반 등록도 실제 생성으로 이어간다.
+            completed = {row['device_id'] for name, row in self.results if name == 'create_monitor_job'}
+            remaining = devices - completed
+            if devices and not remaining:
+                return None
+            if conditional_sms(self.command) or (period is not None and devices
+                    and (len(devices) == 1 or self.default_creation_targets is not None)):
+                return 'create_monitor_job', sorted(remaining)[0] if remaining else None
         if self.kind not in ("pause", "resume", "cancel"):
             return None
-        if re.search(r"모두|모든|전부|전체|여러", self.prompt):
+        if re.search(r"모두|모든|전부|전체|여러", self.command):
             return None
-        if len(re.findall(r"(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", self.prompt)) > 1:
+        if len(re.findall(r"(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", self.command)) > 1:
             return None
         try:
             target = self._target(self.kind, None)
@@ -203,12 +269,12 @@ class MonitorTools:
                 self.context.last_created = None
             self.delete_result = result
             return result
-        if re.search(r'제외|빼고|아닌|않|실행\s*중|일시\s*정지|취소된', self.prompt):
+        if re.search(r'제외|빼고|아닌|않|실행\s*중|일시\s*정지|취소된', self.command):
             raise ToolError('MONITOR_CLARIFY', '삭제 범위를 모든 감시 또는 만료된 감시로 지정해 주세요.')
         devices = self._devices()
         if len(devices) > 1:
             raise ToolError('MONITOR_CLARIFY', '삭제할 장치를 하나로 지정해 주세요.')
-        scope = 'expired' if re.search(r'만료', self.prompt) else 'all' if re.search(r'모든|모두|전체|전부', self.prompt) else None
+        scope = self.meaning.delete_scope if self.meaning and self.meaning.delete_scope else 'expired' if re.search(r'만료', self.command) else 'all' if re.search(r'모든|모두|전체|전부', self.command) else None
         if scope is None and devices:
             # "phone001 감시목록을 삭제해줘" is a device-scoped list removal, not
             # a request to delete every owner's job. Confirmation still follows.
@@ -221,40 +287,85 @@ class MonitorTools:
         return {'operation': 'preview' if plan['count'] else 'empty', 'device_id': plan['device_id'],
                 **{key: plan[key] for key in ('scope', 'count', 'stopped_count', 'expires_at', 'samples')}}
 
+    def person_alert_targets(self, target: str | None) -> tuple[str, ...]:
+        """Validate the entire explicit target before using the existing inventory resolver."""
+        if target is not None:
+            inventory = self.inventory.get_devices(authorization=self.authorization)['devices']
+            compact = re.sub(r'\s+', '', target)
+            labels = {re.sub(r'\s+', '', value) for row in inventory
+                      for value in (row['device_id'], row.get('name') or '') if value}
+            alias = re.fullmatch(r'[1-9][0-9]{0,3}번(?:현장|장치|기기|스마트폰|폰)', compact)
+            found = devices_in_prompt(target, inventory) if compact in labels or alias else set()
+            if len(found) != 1 or self._devices() != found:
+                raise ToolError('MONITOR_CLARIFY', '감시 대상을 등록 목록에서 하나로 확인할 수 없습니다. 장치 ID나 고유 이름을 확인해 주세요.')
+            return tuple(found)
+        return tuple(sorted(self._devices()))
+
     def _devices(self) -> set[str]:
-        found = devices_in_prompt(self.prompt, self.inventory.get_devices(authorization=self.authorization)["devices"])
-        if not found and re.search(r"현장|장치|\bphone[0-9]+\b", self.prompt) and not re.search(r"(?:모든|전체|전부|모두)\s*(?:현장|장치)", self.prompt):
+        if self.kind == 'create' and self.default_creation_targets is not None:
+            return set(self.default_creation_targets)
+        if self.meaning is not None and self.meaning.device_id is not None:
+            return {self.meaning.device_id}
+        command = self.command
+        if self.kind == 'create':
+            command = re.sub(r"(?:발송|발신)\s*장치(?:는|로|를)?\s*[:=]?\s*[A-Za-z0-9_-]{1,64}", "", command)
+        inventory = self.inventory.get_devices(authorization=self.authorization)["devices"]
+        found = devices_in_prompt(command, inventory)
+        if not found and re.search(r"현장|장치|\bphone[0-9]+\b", command) and not re.search(r"(?:모든|전체|전부|모두)\s*(?:현장|장치)", command):
             raise ToolError("MONITOR_CLARIFY", "등록된 대상 장치를 확인할 수 없습니다. 장치 ID와 기간을 구체적으로 알려 주세요.")
+        if not found and self.kind == 'create':
+            self.default_creation_targets = tuple(sorted(row['device_id'] for row in inventory
+                                                        if row['connection_state'] == 'online'))
+            return set(self.default_creation_targets)
         return found
 
     def _create(self, request: CreateJobArgs) -> dict:
         if self.kind != "create":
             raise ToolError("TOOL_NOT_ALLOWED", "현재 사용자 요청에 감시 등록 지시가 없습니다.")
+        inventory = self.inventory.get_devices(authorization=self.authorization)["devices"]
+        validate_instruction(self.prompt, request.sms_action, request.device_id, inventory, meaning=self.meaning)
+        # Explicit sender IDs do not change the observation target.
         devices = self._devices()
-        if len(devices) != 1 or request.device_id not in devices:
+        if (request.device_id not in devices
+                or (self.default_creation_targets is None and len(devices) != 1)):
             raise ToolError("MONITOR_CLARIFY", "대상 장치와 감시 기간을 구체적으로 알려 주세요. 여러 장치는 하나씩 지정해 주세요.")
-        expected = explicit_period(self.prompt)
+        # The same runtime defaults govern web alerts and SMS. A model cannot
+        # silently change confirmations/cooldown on a natural-language request.
+        if request.sms_action is not None:
+            request.confirmations = config.MONITOR_DEFAULT_CONFIRMATIONS
+            request.cooldown_seconds = config.MONITOR_DEFAULT_COOLDOWN_SEC
+            request.model_fields_set.difference_update({"confirmations", "cooldown_seconds"})
+        expected = self.meaning.duration_seconds if self.meaning else explicit_period(self.command)
         actual = request.duration_seconds
         if request.duration_text is not None:
             actual = relative_seconds(request.duration_text)
-        dates = re.findall(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})", self.prompt)
+        dates = re.findall(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})", self.command)
         if request.expires_at is not None:
-            if len(dates) != 1 or datetime.fromisoformat(dates[0]) != request.expires_at:
+            expected_end = self.meaning.expires_at if self.meaning else (datetime.fromisoformat(dates[0]) if len(dates) == 1 else None)
+            if expected_end != request.expires_at:
                 raise ToolError("MONITOR_CLARIFY", "감시 종료 시각을 시간대 포함 시각 또는 명확한 기간으로 알려 주세요.")
         elif expected is None or actual != expected:
             raise ToolError("MONITOR_CLARIFY", "대상 장치와 감시 기간이 필요합니다. 예: 1번 현장에서 앞으로 3시간 동안.")
         if request.starts_at is not None:
             raise ToolError("MONITOR_CLARIFY", "Agent 등록은 지금부터 감시합니다. 미래 시작은 관리 API에서 명시해 주세요.")
         intervals = [int(amount) * {"시간": 3600, "분": 60, "초": 1}[unit]
-                     for amount, unit in re.findall(r"(?<![-\d.])([1-9][0-9]*)\s*(시간|분|초)\s*(?:마다|간격)", self.prompt)]
-        interval = intervals[0] if intervals and len(set(intervals)) == 1 else None
-        if intervals and interval is None:
+                     for amount, unit in re.findall(r"(?<![-\d.])([1-9][0-9]*)\s*(시간|분|초)\s*(?:마다|간격)", self.command)]
+        interval = (self.meaning.interval_seconds if self.meaning else
+                    intervals[0] if intervals and len(set(intervals)) == 1 else None)
+        if self.meaning is None and intervals and interval is None:
             raise ToolError("MONITOR_CLARIFY", "재관찰 간격을 하나로 지정해 주세요.")
         if request.mode != ("periodic_query" if interval is not None else "event_driven") or request.interval_seconds != interval:
             raise ToolError("INVALID_ARGUMENT", "주기 재관찰은 사용자가 명시한 간격과 일치해야 합니다.")
-        row, _ = self.jobs.create(request, "agent_" + self.turn_id, self.authorization)
+        key = self.creation_key(request.device_id)
+        row, _ = self.jobs.create(request, key, self.authorization)
         self.context.last_job = self.context.last_created = row["job_id"]
         return self._receipt(row)
+
+    def creation_key(self, device_id: str) -> str:
+        """Keep legacy single-target keys; defaults need one durable key per device."""
+        if self.kind == 'create':
+            self._devices()
+        return "agent_" + self.turn_id + ("_" + device_id if self.default_creation_targets is not None else "")
 
     @staticmethod
     def _receipt(row: dict) -> dict:
@@ -268,7 +379,7 @@ class MonitorTools:
                 raise ToolError("MONITOR_CLARIFY", "확인한 목록의 Job ID를 하나씩 지정해 주세요.")
             return str(requested)
         ids = list(dict.fromkeys(value.lower() for value in re.findall(
-            r"(?i)(?<![A-Za-z0-9_-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![A-Za-z0-9_-])", self.prompt)))
+            r"(?i)(?<![A-Za-z0-9_-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![A-Za-z0-9_-])", self.command)))
         devices = self._devices()
         if ids:
             if len(ids) > 1:
@@ -286,8 +397,8 @@ class MonitorTools:
             if devices and devices != {row["device_id"]}:
                 raise ToolError("MONITOR_CLARIFY", "Job과 장치가 일치하지 않습니다.")
             return target
-        if re.search(r"그\s*감시|방금|아까", self.prompt) and not re.search(r"모두|모든|전부|전체|여러", self.prompt):
-            target = self.context.last_created if re.search(r"방금|아까", self.prompt) else self.context.last_job
+        if re.search(r"그\s*감시|방금|아까", self.command) and not re.search(r"모두|모든|전부|전체|여러", self.command):
+            target = self.context.last_created if re.search(r"방금|아까", self.command) else self.context.last_job
             if target is None or requested is not None and str(requested) != target:
                 raise ToolError("MONITOR_CLARIFY", "이 대화에서 확인한 감시가 없습니다. Job ID를 지정해 주세요.")
             row = self.jobs.get(target, self.authorization)
@@ -296,7 +407,7 @@ class MonitorTools:
             return target
         if len(devices) > 1:
             raise ToolError("MONITOR_CLARIFY", "대상 장치를 하나로 지정해 주세요.")
-        bulk = bool(re.search(r"모두|모든|전부|전체|여러", self.prompt))
+        bulk = bool(re.search(r"모두|모든|전부|전체|여러", self.command))
         if not devices and not bulk:
             raise ToolError("MONITOR_CLARIFY", "대상 감시를 확인할 수 없습니다. 장치 또는 Job ID를 지정해 주세요.")
         device = next(iter(devices)) if devices else None
@@ -314,7 +425,7 @@ class MonitorTools:
     def execute(self, name: str, values: dict) -> dict:
         try:
             self.jobs.owner(self.authorization)
-            if self.kind is None and name == "list_monitor_alerts" and "알림" in self.prompt:
+            if self.kind is None and name == "list_monitor_alerts" and "알림" in self.command:
                 self.kind = "read"  # The native model chose actual alert history, not a write.
             if not self.active:
                 raise ToolError("TOOL_NOT_ALLOWED", "현재 사용자 요청은 감시 관리 요청이 아닙니다.")
@@ -366,6 +477,12 @@ class MonitorTools:
             raise
 
     def answer(self, model_text: str = "") -> str:
+        if not self.results and self.context.pending_action == 'delete' and self.context.pending_delete:
+            plan = self.context.pending_delete
+            if datetime.fromisoformat(plan['expires_at']) <= utcnow():
+                return '삭제 확인 기한이 지났습니다. 삭제할 감시 범위를 다시 알려 주세요.'
+            return (f"미리 확인한 감시 {plan['count']}건의 삭제가 확인 대기 중입니다. "
+                    "그대로 진행할까요? 삭제하려면 '네, 진행해줘', 취소하려면 '아니요'라고 답해 주세요.")
         if self.kind == 'delete':
             outcomes = [row for name, row in self.results if name == 'delete_monitor_jobs']
             if outcomes:
@@ -388,12 +505,24 @@ class MonitorTools:
             labels = {"create_monitor_job": "등록", "pause_monitor_job": "일시정지", "resume_monitor_job": "재개", "cancel_monitor_job": "취소"}
             receipts = {(name, row["job_id"]): row for name, row in writes}
             text = "\n\n".join(f"감시 {labels[name]} 결과: {row['status']}\nJob {jid} · 장치 {row['device']}\n조건: {row['condition']}\n방식: {row['mode']} · 만료: {row['expires_at']}"
+                + (f"\n관찰 질문: {row['query_prompt']}" if row.get('query_prompt') else '')
                 for (name, jid), row in receipts.items())
+            for row in receipts.values():
+                if row.get("sms_action"):
+                    action = row["sms_action"]
+                    text += (f"\n조건부 SMS: {action['device_id']} → {action['recipient_masked']}"
+                             f" · 웹 감시 알림과 같은 시점(연속 {row['confirmations']}회 확인)"
+                             " · 등록 시 즉시 발송하지 않습니다.")
             if self.incomplete_bulk:
                 remaining = set(self.bulk_ids) - {row["job_id"] for _, row in writes}
                 text += "\n확인한 목록 중 다음 감시는 처리되지 않았습니다: " + ", ".join(sorted(remaining))
             if self.last_error:
                 text += "\n추가 요청 미완료: " + self.last_error
+            if self.default_creation_targets is not None:
+                created = {row['device_id'] for name, row in writes if name == 'create_monitor_job'}
+                missing = set(self.default_creation_targets) - created
+                if missing:
+                    text += "\n감시 미등록 장치: " + ", ".join(sorted(missing))
             return text + "\n알림은 서버에 저장되며 열린 관리자 웹에 표시됩니다. 상시 관찰과 현장 안전을 보장하지 않습니다."
         if self.context.pending_ids:
             label = {"cancel": "취소", "pause": "일시정지", "resume": "재개"}[self.context.pending_action]
@@ -401,6 +530,8 @@ class MonitorTools:
             return f"다음 {len(rows)}개 감시를 {label}할까요?\n" + "\n".join(
                 f"Job {row['job_id']} · {row['device_id']} · {row['condition_text']} · {row['status']}" for row in rows) + "\n확인하려면 '네'라고 답해 주세요."
         if self.kind == "create":
+            if self.default_creation_targets == ():
+                return "감시가 등록되지 않았습니다. 현재 연결된 장치가 없습니다. 장치를 연결한 뒤 다시 요청해 주세요."
             return "감시가 등록되지 않았습니다. " + (self.last_error or "대상 장치와 감시 기간을 확인해 주세요. 실제 등록 도구가 실행되어야 합니다.")
         if self.kind in ("pause", "resume", "cancel"):
             return "감시 상태가 변경되지 않았습니다. " + (self.last_error or "변경할 Job ID를 지정해 주세요.")
@@ -420,6 +551,10 @@ class MonitorTools:
 
     @property
     def incomplete_bulk(self) -> bool:
+        if self.default_creation_targets is not None:
+            created = {row['device_id'] for name, row in self.results if name == 'create_monitor_job'}
+            if created and set(self.default_creation_targets) - created:
+                return True
         changed = {row["job_id"] for name, row in self.results if name in {
             "pause_monitor_job", "resume_monitor_job", "cancel_monitor_job"}}
         return bool(self.bulk_ids and changed and set(self.bulk_ids) - changed)

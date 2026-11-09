@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import config
 from .db import Database
+from .calendar_period import explicit_calendar_day
 
 MAX_REPORTS = 1000
 log = logging.getLogger("edge-vlm.analysis")
@@ -83,9 +84,12 @@ def sse(type_: str, **data: object) -> str:
     return "data: " + json.dumps({"type": type_, **data}, ensure_ascii=False) + "\n\n"
 
 
-async def resolve_period(client: AsyncOpenAI, prompt: str, tzname: str) -> tuple[str, str]:
+async def resolve_period(client: AsyncOpenAI, prompt: str, tzname: str, *, now: datetime | None = None) -> tuple[str, str]:
     zone = ZoneInfo(tzname)
-    now = local_now(zone)
+    now = now.astimezone(zone) if now is not None else local_now(zone)
+    day_period = explicit_calendar_day(prompt, now)
+    if day_period is not None:
+        return day_period
     json_options = {"response_format": {"type": "json_object"}} if config.LOCAL_LLM_JSON_MODE else {}
     response = await client.chat.completions.create(
         model=config.LOCAL_LLM_MODEL, temperature=0, max_tokens=config.LOCAL_LLM_PERIOD_MAX_TOKENS,
@@ -128,6 +132,8 @@ class AnalysisService:
         self.lock = asyncio.Lock()
 
     async def events(self, store: Database, request: AnalysisRequest) -> AsyncIterator[str]:
+        # 슬롯 대기 중 날짜가 바뀌어도 요청 시작 시점의 오늘/어제를 사용한다.
+        now = local_now(ZoneInfo(request.timezone))
         yield sse("status", text="분석 요청을 준비하고 있습니다…")
         try:
             async with asyncio.timeout(config.LOCAL_LLM_TIMEOUT_SEC):
@@ -139,7 +145,7 @@ class AnalysisService:
                         models = await client.models.list()
                         if not any(model.id == config.LOCAL_LLM_MODEL for model in models.data):
                             raise AnalysisError("LLM_MODEL_MISSING", "로컬 서버에서 설정한 모델을 찾을 수 없습니다. LLM 설정 JSON의 model을 확인하세요.")
-                        start, end = await resolve_period(client, request.prompt, request.timezone)
+                        start, end = await resolve_period(client, request.prompt, request.timezone, now=now)
                         rows = store.reports_between(start, end, MAX_REPORTS + 1)
                         records = context_records(rows)
                         content = json.dumps({"question": request.prompt, "timezone": request.timezone,

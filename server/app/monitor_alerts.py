@@ -16,9 +16,11 @@ from .monitor_jobs import MonitorService, fail
 STREAM_INTERVAL_SEC = 1.0
 ALERT_SELECT = (
     "SELECT a.*,j.device_id,j.condition_text,j.mode,d.name AS device_name,d.connection_state,"
-    "r.observation_id,r.observed_at,r.evaluated_at,r.evidence,r.reason"
+    "r.observation_id,r.observed_at,r.evaluated_at,r.evidence,r.reason,"
+    "x.status AS sms_status,x.error_code AS sms_error_code,x.request_id AS sms_request_id"
     " FROM monitor_alerts a JOIN monitor_jobs j ON j.job_id=a.job_id"
     " JOIN monitor_runs r ON r.run_id=a.run_id LEFT JOIN devices d ON d.device_id=j.device_id"
+    " LEFT JOIN monitor_sms_actions x ON x.alert_id=a.alert_id"
 )
 
 
@@ -71,7 +73,10 @@ class MonitorAlerts:
             row = self.store.conn.execute(
                 "SELECT count(*),COALESCE(sum(a.read_at IS NULL),0),max(a.created_at),max(a.read_at)"
                 " FROM monitor_alerts a JOIN monitor_jobs j ON j.job_id=a.job_id WHERE j.owner_id=?", (owner,)).fetchone()
-        return tuple(row)
+            actions = self.store.conn.execute(
+                "SELECT group_concat(x.alert_id || ':' || x.status || ':' || COALESCE(x.error_code,''))"
+                " FROM monitor_sms_actions x JOIN monitor_jobs j ON j.job_id=x.job_id WHERE j.owner_id=?", (owner,)).fetchone()[0]
+        return (*tuple(row), actions)
 
     async def events(self, authorization: str | None, request: Request) -> AsyncIterator[str]:
         owner = self.jobs.owner(authorization)

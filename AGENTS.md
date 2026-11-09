@@ -1,14 +1,14 @@
 # AGENTS.md — edge-vlm
 
-FastAPI + SQLite server, Python virtual device, and vanilla-JS admin web for a phone-based VLM monitoring system. M1/M2 are implemented. **M3 (Android app) and M4 (camera/local VLM) are external components and out of scope for this repo (E-04)** — never implement or rebuild them here. Next work is server/web upkeep plus external integration validation (M5), which remains unverified: never claim device/Android/VLM acceptance without evidence. Baseline: 654 pytest tests pass (2026-11-01), with the local LLM mocked.
+FastAPI + SQLite server, Python virtual device, and vanilla-JS admin web for a phone-based VLM monitoring system. M1/M2 are implemented. **M3 (Android app) and M4 (camera/local VLM) are external components and out of scope for this repo (E-04)** — never implement or rebuild them here. Next work is server/web upkeep plus external integration validation (M5), which remains unverified: never claim device/Android/VLM acceptance without evidence. Baseline: 744 pytest tests pass (2026-11-01), with the local LLM mocked.
 
 ## Source of truth (in order)
 
 1. `docs/edge_vlm_websocket_protocol_v1.0.md` — wire contract; wins on any conflict.
 2. `docs/edge_vlm_mvp_requirements_v1.0.md` — product behavior (AND/SRV/WEB/NFR IDs).
 3. `docs/implementation-plan.md` — gates: M1 → M2 → external validation/M5 (M3/M4 gates do not apply here).
-4. `docs/decisions.md` — accepted records E-01…E-24; read the relevant E-xx before changing behavior.
-5. Extension/operations docs: `docs/edge_vlm_sms_protocol_v1.0.md` (E-20), `docs/edge_vlm_photo_protocol_v1.0.md` (E-23), `docs/runtime-configuration.md` (E-21), `docs/agent.md`, `docs/monitor-jobs.md`, `docs/LLM서버연동명세서.md`.
+4. `docs/decisions.md` — accepted records E-01…E-27; read the relevant E-xx before changing behavior.
+5. Extension/operations docs: `docs/edge_vlm_sms_protocol_v1.0.md` (E-20), `docs/edge_vlm_photo_protocol_v1.0.md` (E-23), `docs/runtime-configuration.md` (E-21), `docs/agent.md` + `docs/agent-tools.md` (tool schemas), `docs/monitor-jobs.md`, `docs/monitor-acceptance.md` (J7 results + external acceptance), `docs/LLM서버연동명세서.md`.
 
 Need a spec change? Do not edit code first: append a proposal + affected tests to `docs/decisions.md` and ask the user.
 
@@ -47,7 +47,7 @@ Use `.venv` (Python 3.12.3 here); never install into the system Python. There is
 
 ## Verification
 
-- Full suite: `.venv/bin/python -m pytest server/tests/ -q` (654 passed, ~34s; LLM APIs are mocked, no key or network needed; the one warning is the Starlette TestClient/httpx deprecation).
+- Full suite: `.venv/bin/python -m pytest server/tests/ -q` (744 passed, ~38s; LLM APIs are mocked, no key or network needed; the one warning is the Starlette TestClient/httpx deprecation).
 - Focused: `.venv/bin/python -m pytest server/tests/test_photos.py -q`, or `... -k test_P05` (tests are named after protocol/requirement IDs).
 - UI: `node --check web/app.js`; browser checks with
   `.venv/bin/python server/tests/agent_ui_browser.py [--monitor|--dashboard|--photos] [--dark]`.

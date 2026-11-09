@@ -16,6 +16,10 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 from . import auth, config
 from .db import Database, _lock
+from .monitor_sms import SmsAction, public_action, validate_sender
+from .connections import ConnectionManager
+from .agent_tools import ToolError
+from .agent_language import recipient_numbers
 
 Status = Literal["active", "paused", "expired", "cancelled"]
 SEOUL = ZoneInfo("Asia/Seoul")
@@ -44,6 +48,8 @@ class MonitorCreate(BaseModel):
 
     device_id: str = Field(strict=True, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     condition_text: str = Field(strict=True, min_length=1, max_length=2000)
+    query_prompt: str | None = Field(default=None, strict=True, min_length=1, max_length=2000,
+        description="주기 촬영 시 단말 VLM에 물어볼 관찰 질문. 무엇이 보이는지 설명하도록 작성하며 알림 조건과 구분합니다. SMS 번호/본문은 제외합니다.")
     mode: Literal["event_driven", "periodic_query"]
     interval_seconds: int | None = Field(default=None, strict=True, ge=1)
     starts_at: AwareDatetime | None = None
@@ -53,6 +59,7 @@ class MonitorCreate(BaseModel):
     confirmations: int = Field(default_factory=lambda: config.MONITOR_DEFAULT_CONFIRMATIONS, strict=True, ge=1, le=100)
     cooldown_seconds: int = Field(default_factory=lambda: config.MONITOR_DEFAULT_COOLDOWN_SEC, strict=True, ge=0, le=86400)
     trigger_policy: Literal["false_to_true"] = "false_to_true"
+    sms_action: SmsAction | None = None
 
     @field_validator("device_id")
     @classmethod
@@ -67,6 +74,13 @@ class MonitorCreate(BaseModel):
         if not value.strip():
             raise ValueError("condition_text must not be blank")
         return value.strip()
+
+    @field_validator("query_prompt")
+    @classmethod
+    def nonblank_query_prompt(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("관찰 질문은 공백일 수 없습니다.")
+        return value.strip() if value is not None else None
 
     @field_validator("starts_at", "expires_at", mode="before")
     @classmethod
@@ -88,6 +102,12 @@ class MonitorCreate(BaseModel):
 
     @model_validator(mode="after")
     def consistent_fields(self) -> MonitorCreate:
+        if self.query_prompt is not None:
+            if self.mode != 'periodic_query':
+                raise ValueError('관찰 질문은 주기 재관찰에만 지정할 수 있습니다.')
+            if self.sms_action and (self.sms_action.to in recipient_numbers(self.query_prompt)
+                                    or self.sms_action.text in self.query_prompt):
+                raise ValueError('관찰 질문에 SMS 수신번호나 문자 본문을 포함할 수 없습니다.')
         if sum(value is not None for value in (self.expires_at, self.duration_seconds, self.duration_text)) != 1:
             raise ValueError("Specify exactly one of expires_at, duration_seconds, duration_text")
         if (self.mode == "periodic_query") != (self.interval_seconds is not None):
@@ -105,9 +125,10 @@ def relative_seconds(text: str) -> int:
 
 
 def public(row: dict) -> dict:
-    internal = {"idempotency_key", "request_hash", "consecutive_matches", "condition_latched",
+    internal = {"sms_action_json", "idempotency_key", "request_hash", "consecutive_matches", "condition_latched",
                 "last_triggered_at", "last_observed_at", "evaluation_generation", "deleted_at"}
-    return {key: value for key, value in row.items() if key not in internal}
+    return {**{key: value for key, value in row.items() if key not in internal},
+            "sms_action": public_action(row.get("sms_action_json"))}
 
 
 class MonitorService:
@@ -130,11 +151,28 @@ class MonitorService:
         with _lock, self.store.conn:
             self._expire(utcnow().isoformat())
 
+    async def validate_sms_registration(self, request: MonitorCreate, key: str,
+                                        authorization: str | None, manager: ConnectionManager | None) -> None:
+        owner = self.owner(authorization)
+        with _lock:
+            existing = self.store.conn.execute(
+                "SELECT 1 FROM monitor_jobs WHERE owner_id=? AND idempotency_key=?", (owner, key)).fetchone()
+        # create() still checks the full hash and tombstone; an existing key never
+        # creates a new action, even if its sender disconnected after registration.
+        if existing is None:
+            await validate_sender(self.store, manager, request.sms_action)
+
     def create(self, request: MonitorCreate, key: str, authorization: str | None) -> tuple[dict, bool]:
         owner = self.owner(authorization)
         if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key) is None:
             fail(422, "Idempotency-Key must be 1..128 ASCII letters, digits, '_' or '-'")
-        canonical = json.dumps(request.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
+        values = request.model_dump(mode="json")
+        if request.sms_action is None:
+            values.pop("sms_action")
+        if request.query_prompt is None:
+            # 기존 Job의 등록 해시와 null/미지정 재시도 호환을 유지한다.
+            values.pop("query_prompt")
+        canonical = json.dumps(values, sort_keys=True, ensure_ascii=False)
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         now_dt = utcnow()
         now = now_dt.isoformat()
@@ -147,7 +185,7 @@ class MonitorService:
                 if existing['deleted_at'] is not None:
                     fail(409, "삭제된 감시의 등록 키입니다. 새 요청으로 등록해 주세요.")
                 # A restart can change defaults; omitted fields on a retry retain the saved snapshot.
-                retry_values = request.model_dump(mode="json")
+                retry_values = dict(values)
                 for field in ("confirmations", "cooldown_seconds"):
                     if field not in request.model_fields_set:
                         retry_values[field] = existing[field]
@@ -157,6 +195,8 @@ class MonitorService:
                 return public(dict(existing)), False
             if self.store.conn.execute("SELECT 1 FROM devices WHERE device_id=?", (request.device_id,)).fetchone() is None:
                 fail(404, "Unknown registered device_id")
+            if request.sms_action is not None and self.store.conn.execute("SELECT 1 FROM devices WHERE device_id=?", (request.sms_action.device_id,)).fetchone() is None:
+                fail(404, "등록된 SMS 발송 장치가 필요합니다.")
             start = request.starts_at or now_dt
             if start < now_dt:
                 fail(422, "starts_at must not be in the past")
@@ -182,6 +222,8 @@ class MonitorService:
             row = {
                 "job_id": str(uuid4()), "owner_id": owner, "device_id": request.device_id,
                 "condition_text": request.condition_text, "mode": request.mode,
+                "query_prompt": request.query_prompt,
+                "sms_action_json": request.sms_action.model_dump_json() if request.sms_action else None,
                 "interval_seconds": request.interval_seconds, "starts_at": start.isoformat(),
                 "expires_at": end.isoformat(), "status": "active", "confirmations": request.confirmations,
                 "cooldown_seconds": request.cooldown_seconds, "trigger_policy": request.trigger_policy,
@@ -306,14 +348,19 @@ class MonitorService:
                 'stopped_count': sum(row['status'] in ('active', 'paused') for row in selected)}
 
 
-def build_router(get_db: Callable[[], Database]) -> APIRouter:
+def build_router(get_db: Callable[[], Database], manager: ConnectionManager | None = None) -> APIRouter:
     router = APIRouter(prefix="/api/v1/monitor-jobs", tags=["monitor-jobs"],
                        dependencies=[Depends(auth.require_admin)])
 
     @router.post("", response_model=None)
     async def create_job(body: MonitorCreate, authorization: str | None = Header(default=None),
                          idempotency_key: str = Header(alias="Idempotency-Key")) -> JSONResponse:
-        row, created = MonitorService(get_db()).create(body, idempotency_key, authorization)
+        service = MonitorService(get_db())
+        try:
+            await service.validate_sms_registration(body, idempotency_key, authorization, manager)
+        except ToolError as exc:
+            raise HTTPException(status_code=409, detail={"error_code": exc.code, "message": exc.message}) from exc
+        row, created = service.create(body, idempotency_key, authorization)
         return JSONResponse(row, status_code=201 if created else 200)
 
     @router.get("")

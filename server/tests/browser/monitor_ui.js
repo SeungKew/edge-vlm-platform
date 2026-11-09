@@ -16,9 +16,11 @@ const makeJob = (n, status = "active") => ({ job_id: uuid(n), device_id: n === 2
   condition_text: n === 1 ? '통로 <img src=x onerror=alert(1)> 장애' : `조건 ${n}`, mode: n === 2 ? "periodic_query" : "event_driven",
   interval_seconds: n === 2 ? 60 : null, status, starts_at: new Date(Date.now() - 3600000).toISOString(),
   expires_at: new Date(Date.now() + (status === "expired" ? -1000 : 7200000)).toISOString(),
+  sms_action: n === 2 ? { device_id: "phone001", recipient_masked: "***0000" } : null,
   next_run_at: n === 2 ? new Date(Date.now() + 60000).toISOString() : null });
 const makeAlert = n => ({ alert_id: uuid(n, "10000000"), job_id: uuid(1), device_id: "phone001", device_name: "1번 현장",
   condition_text: '통로 <img src=x onerror=alert(1)> 장애', evidence: '<script>window.bad=true<\/script> 상자 관찰',
+  sms_status: n === 1 ? "queued" : null, sms_request_id: n === 1 ? uuid(9) : null,
   reason: "통로 장애 의심", observed_at: new Date().toISOString(), created_at: new Date(Date.now() + n * 1000).toISOString(), read_at: null });
 window.__mock = { jobs: [makeJob(1), makeJob(2, "paused"), makeJob(3, "expired")], alerts: [makeAlert(1), makeAlert(2)],
   streams: [], calls: [], deny: false, failure: 0, deferAlerts: false, pending: null };
@@ -138,6 +140,15 @@ window.fetch = async (raw, options = {}) => {
     check("긴 ID를 펼치지 않고 감시 관리", !!jobItem(1).querySelector("details") && !jobItem(1).querySelector("details").open);
     check("조건 및 근거 HTML 실행 차단", !$("monitor-panel").querySelector("img,script") && $("monitor-alert-list").textContent.includes("<script>"));
     check("알림 관찰 시각과 Job 표시", $("monitor-alert-list").textContent.includes("관찰") && $("monitor-alert-list").textContent.includes(uuid(1)));
+    check("조건부 문자 설정은 마스킹 번호와 고정 장치 표시", jobItem(2).textContent.includes("***0000") && jobItem(2).textContent.includes("조건부 문자"));
+    check("문자 대기는 발송 성공으로 표시하지 않음", $("monitor-alert-list").textContent.includes("발송 대기") && !$("monitor-alert-list").textContent.includes("단말 발송 성공"));
+    __mock.alerts[0].sms_status = "unknown"; emit();
+    await wait(() => $("monitor-alert-list").textContent.includes("결과 미확인"));
+    check("SSE 변경으로 문자 미확인 상태 갱신", $("monitor-alert-list").textContent.includes("자동 재발송 안 함"));
+    __mock.alerts[0].sms_status = "sent"; emit();
+    await wait(() => $("monitor-alert-list").textContent.includes("단말 발송 성공"));
+    check("늦은 실제 결과로 문자 성공 상태 갱신", $("monitor-alert-list").textContent.includes("수신자 도착/열람 미확인"));
+    check("문자 요청 ID로 상태 대조", $("monitor-alert-list").textContent.includes(uuid(9)));
     const streamRequest = __mock.calls.find(call => call.path.endsWith("/stream"));
     check("SSE Authorization 헤더 사용", streamRequest.options.headers.Authorization === "Bearer synthetic-admin" && !streamRequest.path.includes("?"));
     action(uuid(1), "pause").click();

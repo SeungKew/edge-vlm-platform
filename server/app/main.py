@@ -25,6 +25,7 @@ from .monitor_periodic import PeriodicMonitor
 from .monitor_alerts import build_alert_router
 from .agent_monitor import AgentRequest
 from .sms import SmsService
+from .monitor_sms import MonitorSms
 from .photos import PhotoError, PhotoService, build_photo_router, NO_STORE
 from .agent_tools import ToolError
 from .history_cleanup import CleanupConfirmation, HistoryCleanup
@@ -46,6 +47,7 @@ agent_service = AgentService(analysis_service.lock, query_service, sms_service)
 _sweeper_task: asyncio.Task | None = None
 event_monitor: EventMonitor | None = None
 periodic_monitor: PeriodicMonitor | None = None
+monitor_sms: MonitorSms | None = None
 
 
 def get_db() -> Database:
@@ -71,7 +73,7 @@ async def _sweeper() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    global db, _sweeper_task, event_monitor, periodic_monitor
+    global db, _sweeper_task, event_monitor, periodic_monitor, monitor_sms
     import os
 
     os.makedirs(os.path.dirname(os.path.abspath(config.DB_PATH)) or ".", exist_ok=True)
@@ -81,6 +83,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     db.reset_for_startup()  # P-15: all offline, unfinished queries failed
     await photo_service.startup(db)
     MonitorService(db).expire()  # J1: persisted active/paused Jobs that ended while stopped
+    monitor_sms = MonitorSms(db, sms_service)
+    monitor_sms.start()
     _sweeper_task = asyncio.create_task(_sweeper())
     event_monitor = EventMonitor(db, analysis_service.lock)
     worker = event_monitor
@@ -94,6 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         await periodic.stop()
         await worker.stop()
+        await monitor_sms.stop()
         if _sweeper_task:
             _sweeper_task.cancel()
             try:
@@ -103,7 +108,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Edge VLM M1", lifespan=lifespan)
-app.include_router(build_router(get_db))
+app.include_router(build_router(get_db, manager))
 app.include_router(build_alert_router(get_db))
 app.include_router(build_photo_router(get_db, photo_service))
 app.include_router(build_event_alarm_router(get_db))

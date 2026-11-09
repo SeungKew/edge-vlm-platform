@@ -488,7 +488,7 @@ function renderStructured(p) {
   for (const [k, v] of kv) {
     if (v != null && k in p) {
       const dt = document.createElement("dt"); dt.textContent = k;
-      const dd = document.createElement("dd"); dd.textContent = v;
+      const dd = document.createElement("dd"); dd.textContent = k === "capture_timestamp" ? fmtDT(v) : v;
       dl.append(dt, dd);
     }
   }
@@ -837,7 +837,11 @@ function agentProgress(text = "") {
 function renderAgentSources(container, sources) {
   container.replaceChildren();
   if (!sources.length) return;
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
   const title = document.createElement("strong"); title.textContent = "조회 근거";
+  summary.appendChild(title);
+  details.appendChild(summary);
   const list = document.createElement("ul");
   for (const source of sources) {
     const item = document.createElement("li");
@@ -850,7 +854,16 @@ function renderAgentSources(container, sources) {
     } else if (source.tool === "get_observation_history" || source.tool === "get_event_history") {
       const label = source.tool === "get_event_history" ? "이벤트" : "관찰 기록";
       item.textContent = `${source.device_id} · ${label} · ${agentTime(source.start_at)} ~ ${agentTime(source.end_at)} (종료 미포함) · ${source.count}건 · 서버 수신 시각 기준`;
-      if (source.truncated) item.textContent += " · 일부 자료만 조회됨";
+      if (source.truncated) item.textContent += " · 기간 앞부분만 조회됨, 후반 미확인";
+      if (source.observations?.length) {
+        const records = document.createElement("ul");
+        for (const record of source.observations) {
+          const row = document.createElement("li"); row.className = "agent-source-record";
+          row.textContent = `기록 #${record.id} · 수신 ${agentTime(record.received_at)} · 촬영 ${agentTime(record.capture_timestamp)}`;
+          records.appendChild(row);
+        }
+        item.appendChild(records);
+      }
     } else if (source.tool === "send_sms" || source.tool === "get_sms_status") {
       const status = { pending: "요청 전송 · 발송 결과 대기", accepted: "장치 수락 · 발송 결과 대기", sent: "단말 발송 성공 · 수신자 도착/열람 미확인", failed: "발송 실패", expired: "기한 만료 · 미발송", unknown: "발송 결과 미확인 · 자동 재발송 없음" };
       item.textContent = `${source.device_id} · SMS ${status[source.status] || "상태 미확인"} · 요청 ${source.request_id}`;
@@ -863,7 +876,8 @@ function renderAgentSources(container, sources) {
     } else { continue; }
     list.appendChild(item);
   }
-  container.append(title, list);
+  details.appendChild(list);
+  container.appendChild(details);
 }
 function finishAgentRun(run) {
   if (agentRun !== run) return;
@@ -950,7 +964,7 @@ $("agent-form").addEventListener("submit", async event => {
       }
       if (update.type === "error") {
         status.classList.add("error");
-        status.textContent = (update.partial || run.answer ? "부분 답변 · " : "분석 실패 · ") + agentError(update.code, update.message);
+        status.textContent = (update.partial === true ? "부분 답변 · " : "분석 실패 · ") + agentError(update.code, update.message);
       }
       $("agent-status").textContent = status.textContent;
     }, { handleErrors: true });
@@ -993,6 +1007,7 @@ function renderMonitorJobs(session) {
     if (["active", "paused"].includes(status)) actions.appendChild(monitorButton("감시 취소", "cancel", job.job_id, session));
     head.append(title, actions); item.appendChild(head);
     item.appendChild(monitorText("p", job.condition_text));
+    if (job.sms_action) item.appendChild(monitorText("p", `조건부 문자 · ${job.sms_action.device_id} → ${job.sms_action.recipient_masked} · 웹 감시 알림과 동시 요청`, "muted"));
     const state = status === "active" && Date.parse(job.starts_at) > Date.now() ? "시작 대기" : MONITOR_STATUS[status];
     item.appendChild(monitorText("p", `${state || status} · ${job.mode === "event_driven" ? "보고 기반" : `주기 재관찰 · ${job.interval_seconds}초`}`, "muted"));
     item.appendChild(monitorText("p", `시작 ${agentTime(job.starts_at)} · 만료 ${agentTime(job.expires_at)}`, "muted"));
@@ -1009,6 +1024,11 @@ function renderMonitorJobs(session) {
   $("monitor-jobs-prev").disabled = session.jobOffset === 0;
   $("monitor-jobs-next").disabled = !session.moreJobs;
 }
+function monitorSmsLabel(status) {
+  return ({ queued: "발송 대기", dispatching: "요청 처리 중", pending: "요청 전송 · 결과 대기",
+    accepted: "장치 수락 · 결과 대기", sent: "단말 발송 성공 · 수신자 도착/열람 미확인",
+    failed: "발송 실패", expired: "발송 기한 만료", skipped: "미발송", unknown: "결과 미확인 · 자동 재발송 안 함" })[status] || "상태 확인 중";
+}
 function renderMonitorAlerts(session) {
   if (monitorSession !== session) return;
   const list = $("monitor-alert-list"); list.replaceChildren();
@@ -1020,6 +1040,10 @@ function renderMonitorAlerts(session) {
     item.appendChild(monitorText("p", `관찰 ${agentTime(alert.observed_at)} · Job ${alert.job_id}`, "muted"));
     item.appendChild(monitorText("p", `근거: ${alert.evidence || "-"}`));
     item.appendChild(monitorText("p", alert.reason || "", "muted"));
+    if (alert.sms_status) {
+      item.appendChild(monitorText("p", `문자: ${monitorSmsLabel(alert.sms_status)}${alert.sms_error_code ? ` · ${alert.sms_error_code}` : ""}`, "muted"));
+      if (alert.sms_request_id) item.appendChild(monitorText("p", `문자 요청 ${alert.sms_request_id}`, "muted"));
+    }
     if (!alert.read_at) item.appendChild(monitorButton("읽음 처리", "read", alert.alert_id, session));
     list.appendChild(item);
   }
