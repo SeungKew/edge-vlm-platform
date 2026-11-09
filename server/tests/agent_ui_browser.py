@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 async def run_checks(debug_url: str, monitor: bool = False, dashboard: bool = False, dark: bool = False,
-                     photos: bool = False) -> None:
+                     photos: bool = False, timezone_name: str | None = None) -> None:
     async with websockets.connect(debug_url, max_size=12_000_000) as socket:
         next_id = 0
 
@@ -38,6 +38,9 @@ async def run_checks(debug_url: str, monitor: bool = False, dashboard: bool = Fa
                         raise RuntimeError(reply["error"])
                     return reply.get("result", {})
 
+        if timezone_name is not None:
+            await command("Emulation.setTimezoneOverride", {"timezoneId": timezone_name})
+
         html = (ROOT / "web/index.html").read_text()
         css = (ROOT / "web/styles.css").read_text()
         app = (ROOT / "web/app.js").read_text()
@@ -52,6 +55,8 @@ async def run_checks(debug_url: str, monitor: bool = False, dashboard: bool = Fa
         artifact = "photo" if photos else "dashboard" if dashboard else "monitor" if monitor else "agent"
         if dark:
             artifact += "-dark"
+        if timezone_name is not None:
+            artifact += "-" + timezone_name.replace("/", "-")
         import re
 
         html = re.sub(r'<link rel="stylesheet"[^>]+>', "<style>" + css + "</style>", html)
@@ -113,6 +118,7 @@ def main() -> None:
     parser.add_argument("--dashboard", action="store_true", help="Run text dashboard layout and interaction cases")
     parser.add_argument("--dark", action="store_true", help="Emulate a dark system theme")
     parser.add_argument("--photos", action="store_true", help="Run E-23 photo dialog behavior cases")
+    parser.add_argument("--timezone", default=None, help="Emulate an IANA browser timezone")
     arguments = parser.parse_args()
     cached = sorted((Path.home() / ".cache/ms-playwright").glob("chromium_headless_shell-*/chrome-linux/headless_shell"))
     cached += sorted((Path.home() / ".cache/ms-playwright").glob("chromium_headless_shell-*/chrome-headless-shell-linux64/headless_shell"))
@@ -145,7 +151,7 @@ def main() -> None:
                         time.sleep(0.1)
                 if not pages:
                     raise RuntimeError("Chromium debug endpoint did not start: " + log_path.read_text()[-2000:])
-                asyncio.run(run_checks(next(page["webSocketDebuggerUrl"] for page in pages if page["type"] == "page"), arguments.monitor, arguments.dashboard, arguments.dark, arguments.photos))
+                asyncio.run(run_checks(next(page["webSocketDebuggerUrl"] for page in pages if page["type"] == "page"), arguments.monitor, arguments.dashboard, arguments.dark, arguments.photos, arguments.timezone))
             finally:
                 try:
                     process.terminate()

@@ -15,6 +15,7 @@ from .analysis import AnalysisRequest
 from . import config
 from .agent_tools import AgentTools, ToolError, ToolModel
 from .db import Database
+from .display_time import format_local_time, localize_iso_text
 from .monitor_jobs import MonitorCreate, MonitorService, relative_seconds, utcnow
 from .monitor_alerts import MonitorAlerts
 from .monitor_sms import conditional_sms, validate_instruction
@@ -53,7 +54,7 @@ class ListAlertsArgs(ToolModel):
 
 
 MONITOR_TOOL_SCHEMAS = {
-    "create_monitor_job": (CreateJobArgs, "감시를 실제 등록합니다. 감시 종료 기간이 필수입니다. 장치 생략 시 서버가 확인한 현재 연결 장치 각각에 등록하며 서버의 device_id 지정을 따르세요. 조건부 문자 지시가 있으면 sms_action에 발송 device_id/to/text를 반드시 함께 저장하세요. text는 인용 시 그대로, 비인용 시 사용자 뜻을 보존해 작성하고 본문 생략 시 장치·감시 조건 기반 알림 문장으로 작성하세요. 설정 없이 감시만 등록하지 마세요. 모호하면 먼저 질문하세요. 기본 event_driven, 'N초/분마다'가 명시된 경우만 periodic_query입니다. periodic_query는 query_prompt에 사용자가 원하는 관찰 질문을 작성하세요. 무엇이 있는지 묻는 요청을 감지됨 같은 단정문으로 바꾸지 마세요. condition_text는 서버 알림 판단용이며 별도로 유지합니다. query_prompt에는 SMS 번호/본문이나 예약·발송 지시를 넣지 마세요. owner_id/중복 키는 서버가 정합니다."),
+    "create_monitor_job": (CreateJobArgs, "감시를 실제 등록합니다. 감시 기간을 생략하면 서버 기본값(기본24시간)을 사용하며 명시한 기간/종료가 우선합니다. 장치 생략 시 서버가 확인한 현재 연결 장치 각각에 등록하며 서버의 device_id 지정을 따르세요. 조건부 문자 지시가 있으면 sms_action에 발송 device_id/to/text를 반드시 함께 저장하세요. text는 인용 시 그대로, 비인용 시 사용자 뜻을 보존해 작성하고 본문 생략 시 장치·감시 조건 기반 알림 문장으로 작성하세요. 설정 없이 감시만 등록하지 마세요. 모호하면 먼저 질문하세요. 기본 event_driven, 'N초/분마다'가 명시된 경우만 periodic_query입니다. periodic_query는 query_prompt에 사용자가 원하는 관찰 질문을 작성하세요. 무엇이 있는지 묻는 요청을 감지됨 같은 단정문으로 바꾸지 마세요. condition_text는 서버 알림 판단용이며 별도로 유지합니다. query_prompt에는 SMS 번호/본문이나 예약·발송 지시를 넣지 마세요. owner_id/중복 키는 서버가 정합니다."),
     "list_monitor_jobs": (ListJobsArgs, "현재 관리자의 실제 감시 목록을 조회합니다. 여러 대상이면 임의 변경하지 말고 질문하세요. 실행 중은 status=active입니다."),
     "get_monitor_job": (JobTargetArgs, "현재 관리자의 감시 상세입니다. job_id가 없으면 이 대화의 확인된 최근 감시만 참조합니다."),
     "pause_monitor_job": (JobTargetArgs, "사용자가 지시한 단일 감시를 일시정지합니다. 모호한 대상은 질문하고 다수 변경은 확인을 받으세요."),
@@ -124,19 +125,39 @@ def devices_in_prompt(prompt: str, devices: list[dict]) -> set[str]:
 
 def explicit_person_alert(prompt: str) -> tuple[int, str | None, str | None] | None:
     """Match only the complete, explicit person-appearance notification request."""
+    return _explicit_alert(prompt, r"사람이\s*나타나면")
+
+
+def explicit_obstacle_alert(prompt: str) -> tuple[int, str | None, str | None] | None:
+    """Match a complete passage-obstruction request without inventing conditions."""
+    return _explicit_alert(prompt, r"(?:작업\s+)?통로에\s*장애물이\s*생기면")
+
+
+def _explicit_alert(prompt: str, condition_pattern: str) -> tuple[int, str | None, str | None] | None:
     match = re.fullmatch(
-        r"\s*(?:(?P<before>[^.!?\n]+?)에서\s*)?"
-        r"앞으로\s*(?P<amount>[1-9][0-9]*)\s*(?P<unit>시간|분|초)\s*동안\s*"
-        r"(?:(?P<after>[^.!?\n]+?)에서\s*)?사람이\s*나타나면\s*"
+        r"\s*(?:(?P<before>[^.!?\n]+?)에서\s*)??"
+        r"(?:(?:앞으로\s*)?(?P<amount>[1-9][0-9]*)\s*(?P<unit>시간|분|초)\s*(?:동안|간)\s*)?"
+        r"(?:(?P<after>[^.!?\n]+?)에서\s*)?" + condition_pattern + r"\s*"
         r"(?:(?:알려\s*(?:줘|주세요)\s*[.!?]?\s*)?"
         r"(?P<number>010[-\s]?[0-9]{4}[-\s]?[0-9]{4}|\+[1-9][0-9]{1,14})\s*(?:으로|로)\s*)?"
         r"알려\s*(?:줘|주세요)\s*[.!?]?\s*", prompt)
     if match is None or (match['before'] is not None and match['after'] is not None):
         return None
-    seconds = int(match['amount']) * {'시간': 3600, '분': 60, '초': 1}[match['unit']]
+    seconds = (int(match['amount']) * {'시간': 3600, '분': 60, '초': 1}[match['unit']]
+               if match['amount'] is not None else config.MONITOR_DEFAULT_DURATION_SEC)
     number = normalize_number(re.sub(r'\s+', '', match['number'])) if match['number'] else None
     target = match['before'] or match['after']
     return seconds, number, target.strip() if target is not None else None
+
+
+def apply_duration_default(values: dict, duration_seconds: int | None) -> dict:
+    """The original user's omitted period is server policy, not a model choice."""
+    prepared = dict(values)
+    if duration_seconds is not None:
+        prepared.pop('expires_at', None)
+        prepared.pop('duration_text', None)
+        prepared['duration_seconds'] = duration_seconds
+    return prepared
 
 
 def explicit_period(prompt: str) -> int | None:
@@ -150,8 +171,9 @@ def explicit_period(prompt: str) -> int | None:
 
 class MonitorTools:
     def __init__(self, store: Database, authorization: str | None, prompt: str,
-                 context: MonitorContext, turn_id: str) -> None:
+                 context: MonitorContext, turn_id: str, *, timezone_name: str = "Asia/Seoul") -> None:
         self.authorization = authorization
+        self.timezone_name = timezone_name
         self.jobs, self.alerts = MonitorService(store), MonitorAlerts(store)
         self.inventory = AgentTools(store)
         self.prompt, self.context, self.turn_id = prompt, context, turn_id
@@ -222,12 +244,42 @@ class MonitorTools:
                 + "; 확인 대기 작업: " + (self.context.pending_action or "없음")
                 + "; 확인을 요청한 대상: " + ",".join(self.context.pending_ids or self.bulk_ids)) if self.active or self.context.pending_action else ""
 
+    def default_creation_duration(self) -> int | None:
+        """Apply the configured period only when no end or duration was specified."""
+        if self.kind != 'create' or explicit_period(self.command) is not None:
+            return None
+        period_text = re.sub(r'(?:[0-9]+|한|두|세|네|반)\s*(?:시간|분|초)\s*'
+                             r'(?:마다|간격(?:으로)?|주기(?:로)?|에\s*한\s*번(?:씩)?)', '', self.command)
+        if re.search(r'(?:[0-9]+|한|두|세|네|반|몇|여러)\s*(?:시간|분|초|일|주|달|개월|시)'
+                     r'|동안|까지|종료|끝|마감|오늘|내일|이번|다음|당분간|계속|항상|상시|무기한'
+                     r'|오전|오후|자정|정오|[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}:[0-9]{2}', period_text):
+            return None
+        return config.MONITOR_DEFAULT_DURATION_SEC
+
+    def prepare_creation_values(self, values: dict) -> dict:
+        default = self.default_creation_duration()
+        prepared = apply_duration_default(values, default)
+        if default is None and all(prepared.get(key) is None for key in ('duration_seconds', 'duration_text', 'expires_at')):
+            if self.meaning is not None and self.meaning.expires_at is not None:
+                prepared['expires_at'] = self.meaning.expires_at.isoformat()
+            else:
+                explicit = self.meaning.duration_seconds if self.meaning else explicit_period(self.command)
+                if explicit is not None:
+                    prepared['duration_seconds'] = explicit
+        return prepared
+
+    def creation_condition_question(self) -> str | None:
+        if self.kind == 'create' and re.fullmatch(
+                r'\s*(?:감시|모니터링)(?:를)?\s*(?:시작|등록|설정|생성|걸어)\s*(?:해\s*)?(?:줘|주세요)[.!?]?\s*', self.command):
+            return '어떤 조건을 감시할까요? 감시할 대상이나 상황을 입력해 주세요. 기간을 생략하면 기본 24시간입니다.'
+        return None
+
     def required_change(self) -> tuple[str, str | None] | None:
         """Select the next native tool for a server-resolved monitor change."""
         if self.kind == 'delete':
             return 'delete_monitor_jobs', None
         if self.kind == 'create':
-            period = self.meaning.duration_seconds if self.meaning else explicit_period(self.command)
+            period = self.default_creation_duration() or (self.meaning.duration_seconds if self.meaning else explicit_period(self.command))
             try:
                 devices = self._devices()
             except ToolError:
@@ -335,7 +387,7 @@ class MonitorTools:
             request.confirmations = config.MONITOR_DEFAULT_CONFIRMATIONS
             request.cooldown_seconds = config.MONITOR_DEFAULT_COOLDOWN_SEC
             request.model_fields_set.difference_update({"confirmations", "cooldown_seconds"})
-        expected = self.meaning.duration_seconds if self.meaning else explicit_period(self.command)
+        expected = self.default_creation_duration() or (self.meaning.duration_seconds if self.meaning else explicit_period(self.command))
         actual = request.duration_seconds
         if request.duration_text is not None:
             actual = relative_seconds(request.duration_text)
@@ -431,8 +483,12 @@ class MonitorTools:
                 raise ToolError("TOOL_NOT_ALLOWED", "현재 사용자 요청은 감시 관리 요청이 아닙니다.")
             if name not in MONITOR_TOOL_SCHEMAS:
                 raise ToolError("TOOL_NOT_ALLOWED", "허용되지 않은 감시 도구입니다.")
+            if name == 'create_monitor_job':
+                values = self.prepare_creation_values(values)
             args = MONITOR_TOOL_SCHEMAS[name][0].model_validate(values)
             if name == "create_monitor_job":
+                if self.default_creation_duration() is not None:
+                    args.model_fields_set.discard('duration_seconds')
                 result = self._create(args)
             elif name == 'delete_monitor_jobs':
                 result = self._delete()
@@ -477,6 +533,9 @@ class MonitorTools:
             raise
 
     def answer(self, model_text: str = "") -> str:
+        return localize_iso_text(self._answer(model_text), self.timezone_name)
+
+    def _answer(self, model_text: str = "") -> str:
         if not self.results and self.context.pending_action == 'delete' and self.context.pending_delete:
             plan = self.context.pending_delete
             if datetime.fromisoformat(plan['expires_at']) <= utcnow():
@@ -504,9 +563,13 @@ class MonitorTools:
         if writes:
             labels = {"create_monitor_job": "등록", "pause_monitor_job": "일시정지", "resume_monitor_job": "재개", "cancel_monitor_job": "취소"}
             receipts = {(name, row["job_id"]): row for name, row in writes}
-            text = "\n\n".join(f"감시 {labels[name]} 결과: {row['status']}\nJob {jid} · 장치 {row['device']}\n조건: {row['condition']}\n방식: {row['mode']} · 만료: {row['expires_at']}"
+            text = "\n\n".join(f"감시 {labels[name]} 결과: {row['status']}\nJob {jid} · 장치 {row['device']}\n조건: {row['condition']}\n방식: {row['mode']} · 만료: {format_local_time(row['expires_at'], self.timezone_name)}"
                 + (f"\n관찰 질문: {row['query_prompt']}" if row.get('query_prompt') else '')
                 for (name, jid), row in receipts.items())
+            default_period = self.default_creation_duration()
+            if default_period is not None and any(name == 'create_monitor_job' for name, _ in writes):
+                label = f"{default_period // 3600}시간" if default_period % 3600 == 0 else f"{default_period}초"
+                text = f"감시 기간을 지정하지 않아 기본 {label}을 적용했습니다.\n" + text
             for row in receipts.values():
                 if row.get("sms_action"):
                     action = row["sms_action"]
@@ -540,12 +603,12 @@ class MonitorTools:
             for name, result in self.results:
                 if name == "list_monitor_jobs":
                     lines.append(f"감시 조회 {result['count']}건" + (" (추가 페이지 있음)" if result["truncated"] else ""))
-                    lines.extend(f"Job {r['job_id']} · {r['device_id']} · {r['status']} · {r['condition_text']} · 만료 {r['expires_at']}" for r in result["jobs"])
+                    lines.extend(f"Job {r['job_id']} · {r['device_id']} · {r['status']} · {r['condition_text']} · 만료 {format_local_time(r['expires_at'], self.timezone_name)}" for r in result["jobs"])
                 elif name == "list_monitor_alerts":
                     lines.append(f"감시 알림 조회 {len(result['alerts'])}건 · 미확인 총 {result['unread_count']}건")
-                    lines.extend(f"Job {a['job_id']} · {a['device_id']} · 관찰 {a['observed_at']} · 근거 {a['evidence']}" for a in result["alerts"])
+                    lines.extend(f"Job {a['job_id']} · {a['device_id']} · 관찰 {format_local_time(a['observed_at'], self.timezone_name)} · 근거 {a['evidence']}" for a in result["alerts"])
                 else:
-                    lines.append(f"Job {result['job_id']} · {result['device']} · {result['status']} · {result['condition']} · 만료 {result['expires_at']}")
+                    lines.append(f"Job {result['job_id']} · {result['device']} · {result['status']} · {result['condition']} · 만료 {format_local_time(result['expires_at'], self.timezone_name)}")
             return "\n".join(lines)
         return self.last_error or "실제 감시 조회가 수행되지 않았습니다. 조회할 감시나 알림을 지정해 주세요."
 

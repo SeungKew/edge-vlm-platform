@@ -108,7 +108,11 @@ class MonitorCreate(BaseModel):
             if self.sms_action and (self.sms_action.to in recipient_numbers(self.query_prompt)
                                     or self.sms_action.text in self.query_prompt):
                 raise ValueError('관찰 질문에 SMS 수신번호나 문자 본문을 포함할 수 없습니다.')
-        if sum(value is not None for value in (self.expires_at, self.duration_seconds, self.duration_text)) != 1:
+        periods = sum(value is not None for value in (self.expires_at, self.duration_seconds, self.duration_text))
+        if periods == 0:
+            object.__setattr__(self, 'duration_seconds', config.MONITOR_DEFAULT_DURATION_SEC)
+            self.model_fields_set.discard('duration_seconds')
+        elif periods != 1:
             raise ValueError("Specify exactly one of expires_at, duration_seconds, duration_text")
         if (self.mode == "periodic_query") != (self.interval_seconds is not None):
             raise ValueError("interval_seconds is required only for periodic_query")
@@ -189,6 +193,10 @@ class MonitorService:
                 for field in ("confirmations", "cooldown_seconds"):
                     if field not in request.model_fields_set:
                         retry_values[field] = existing[field]
+                if (request.expires_at is None and request.duration_text is None
+                        and 'duration_seconds' not in request.model_fields_set):
+                    retry_values['duration_seconds'] = int((datetime.fromisoformat(existing['expires_at'])
+                                                           - datetime.fromisoformat(existing['starts_at'])).total_seconds())
                 retry_digest = hashlib.sha256(json.dumps(retry_values, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
                 if existing["request_hash"] != retry_digest:
                     fail(409, "Idempotency-Key already used for another request")

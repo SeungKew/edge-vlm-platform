@@ -21,6 +21,7 @@ class SettingsModel(BaseModel):
 
 
 class MonitorDefaults(SettingsModel):
+    duration_seconds: int = Field(default=86400, ge=1)
     confirmations: int = Field(default=2, ge=1, le=100)
     cooldown_seconds: int = Field(default=300, ge=0, le=86400)
 

@@ -44,6 +44,7 @@ SMS_DEVICE_SELECTION = _policy.sms.device_selection
 MONITOR_MIN_INTERVAL_SEC = max(1, _int("EDGE_VLM_MONITOR_MIN_INTERVAL_SEC", _policy.monitoring.limits.min_interval_seconds))
 MONITOR_MAX_INTERVAL_SEC = max(MONITOR_MIN_INTERVAL_SEC, _int("EDGE_VLM_MONITOR_MAX_INTERVAL_SEC", _policy.monitoring.limits.max_interval_seconds))
 MONITOR_MAX_DURATION_SEC = max(1, _int("EDGE_VLM_MONITOR_MAX_DURATION_SEC", _policy.monitoring.limits.max_duration_seconds))
+MONITOR_DEFAULT_DURATION_SEC = max(1, _int("EDGE_VLM_MONITOR_DEFAULT_DURATION_SEC", _policy.monitoring.defaults.duration_seconds))
 
 # E-09/E-10/E-11: bounded Agent requests; env is read once at startup.
 AGENT_MAX_ITERATIONS = max(1, min(32, _int("EDGE_VLM_AGENT_MAX_ITERATIONS", _policy.agent.max_iterations)))

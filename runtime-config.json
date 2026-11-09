@@ -1,6 +1,7 @@
 {
   "monitoring": {
     "defaults": {
+      "duration_seconds": 86400,
       "confirmations": 2,
       "cooldown_seconds": 300
     },

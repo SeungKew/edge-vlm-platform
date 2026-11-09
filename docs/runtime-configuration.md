@@ -17,6 +17,7 @@ JSON과 프롬프트는 서버 시작 시 읽고 메모리에 보관한다. 파�
 
 | 경로 | 기본값 | 허용 범위 / 의미 |
 |---|---|---|
+| `defaults.duration_seconds` | 86400 | 양의 정수. 기간 생략 시 신규 감시 기간(초). `EDGE_VLM_MONITOR_DEFAULT_DURATION_SEC`로 재정의 가능 |
 | `defaults.confirmations` | 2 | 정수1~100. 연속 충족 횟수 |
 | `defaults.cooldown_seconds` | 300 | 정수0~86400. 재알림 최소 간격(초) |
 | `limits.min_interval_seconds` | 30 | 양의 정수. 주기 감시 최소 간격 |

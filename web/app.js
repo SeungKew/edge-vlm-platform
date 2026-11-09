@@ -40,8 +40,8 @@ const token = () => sessionStorage.getItem("edge_admin_token");
 function authHeaders() {
   return { "Content-Type": "application/json", "Authorization": `Bearer ${token()}` };
 }
-function fail(msg) { $("global-error").textContent = msg || ""; }
-function toKo(code, fallback) { return ERR_KO[code] || fallback || "요청에 실패했습니다."; }
+function fail(msg) { $("global-error").textContent = localTimeText(msg || ""); }
+function toKo(code, fallback) { return localTimeText(ERR_KO[code] || fallback || "요청에 실패했습니다."); }
 
 // XSS-safe markdown-lite (render then only our tags)
 function escHTML(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
@@ -49,7 +49,7 @@ function mdLite(text) {
   const out = [];
   let list = null;
   const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
-  for (const raw of String(text).split("\n")) {
+  for (const raw of localTimeText(text).split("\n")) {
     const ind = raw.match(/^\s*/)[0].length;
     const line = escHTML(raw).replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
     if (!line.trim()) { closeList(); continue; }
@@ -81,10 +81,30 @@ function rel(ts) {
   return `${Math.floor(s / 86400)}일 전`;
 }
 
+function localTimezone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul";
+}
+function displayDate(value) {
+  const parts = typeof value === "string" && value.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/);
+  if (!parts || +parts[4] > 23 || +parts[5] > 59 || +parts[6] > 59) return null;
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(+parts[1], +parts[2] - 1, +parts[3]);
+  const date = new Date(value);
+  return calendar.getUTCFullYear() === +parts[1] && calendar.getUTCMonth() === +parts[2] - 1 && calendar.getUTCDate() === +parts[3] && !isNaN(date.getTime()) ? date : null;
+}
+function localTimeText(value) {
+  return String(value ?? "").replace(/(?<![\w])\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})(?![\w:+-])/g,
+    stamp => displayDate(stamp) ? agentTime(stamp) : stamp);
+}
+function localJSON(value) {
+  if (typeof value === "string") return localTimeText(value);
+  if (Array.isArray(value)) return value.map(localJSON);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, localJSON(item)]));
+  return value;
+}
 function fmtDT(ts) {
-  if (!ts) return "-";
-  const d = new Date(ts);
-  if (isNaN(d)) return "-";
+  const d = displayDate(ts);
+  if (!d) return "-";
   const p = (n) => String(n).padStart(2, "0");
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
@@ -121,7 +141,7 @@ let alarmTotal = 0;
 let eventAlarmSession = null;
 function raiseAlarm(rep, isNew = false) {
   currentAlarmKey = alarmKey(rep);
-  $("alarm-text").textContent = `[CRITICAL] ${rep.device_id} · ${rep.payload.event_code}: ${rep.payload.text || ""}`;
+  $("alarm-text").textContent = localTimeText(`[CRITICAL] ${rep.device_id} · ${rep.payload.event_code}: ${rep.payload.text || ""}`);
   $("alarm-banner").hidden = false;
   if (isNew) beep(3);
 }
@@ -263,8 +283,8 @@ function renderAlertPanel() {
     head.append(lab, tm);
     const body = document.createElement("details"); body.className = "alert-content";
     const summary = document.createElement("summary"); summary.textContent = "알람 내용 펼치기";
-    const preview = document.createElement("span"); preview.className = "alert-preview"; preview.textContent = a.text;
-    const full = document.createElement("p"); full.className = "alert-full"; full.textContent = a.text;
+    const preview = document.createElement("span"); preview.className = "alert-preview"; preview.textContent = localTimeText(a.text);
+    const full = document.createElement("p"); full.className = "alert-full"; full.textContent = localTimeText(a.text);
     summary.appendChild(preview);
     body.append(summary, full);
     const x = document.createElement("button"); x.className = "xbtn"; x.type = "button"; x.textContent = "✕";
@@ -368,7 +388,7 @@ function renderDevices() {
 
 function reportText(r) {
   const p = r.payload || {};
-  return p.text || p.answer || p.event_code || JSON.stringify(p);
+  return localTimeText(p.text || p.answer || p.event_code || JSON.stringify(p));
 }
 
 async function loadDevices(quiet = false) {
@@ -405,7 +425,7 @@ async function loadDevices(quiet = false) {
 function makeRow(rep) {
   const tr = document.createElement("tr");
   const tdt = document.createElement("td"); tdt.textContent = fmtDT(rep.received_at);
-  tdt.title = `${rep.received_at || "-"} / 단말 ${rep.device_timestamp || "-"}`;
+  tdt.title = `${agentTime(rep.received_at)} / 단말 ${agentTime(rep.device_timestamp)}`;
   const tdd = document.createElement("td"); tdd.textContent = rep.device_id;
   const tdk = document.createElement("td"); tdk.textContent = rep.type;
   const tdc = document.createElement("td"); tdc.textContent = reportText(rep);
@@ -500,7 +520,7 @@ function openDetail(r) {
   resetPhotoView();
   const p = r.payload || {};
   $("detail-title").textContent = `${observationSource(r)} · ${r.message_id || r.request_id || "-"}`;
-  const bits = [`출처 ${observationSource(r)}`, `수신 ${r.received_at || "-"}`, `단말 ${r.device_timestamp || "-"}`, `장치 ${r.device_id}`];
+  const bits = [`출처 ${observationSource(r)}`, `수신 ${agentTime(r.received_at)}`, `단말 ${agentTime(r.device_timestamp)}`, `장치 ${r.device_id}`];
   if (r.request_id) bits.push(`요청 ${r.request_id}`);
   if (r.job_id) bits.push(`Job ${r.job_id}`);
   if (p.inference_ms != null) bits.push(`추론 ${p.inference_ms}ms`);
@@ -509,10 +529,10 @@ function openDetail(r) {
   body.innerHTML = "";
   body.appendChild(renderStructured(p));
   const det = document.createElement("details");
-  const sum = document.createElement("summary"); sum.textContent = "원본 JSON 보기";
+  const sum = document.createElement("summary"); sum.textContent = "JSON 보기 (로컬 시각)";
   const pre = document.createElement("pre");
   pre.id = "detail-payload";
-  pre.textContent = JSON.stringify(p, null, 2);
+  pre.textContent = JSON.stringify(localJSON(p), null, 2);
   det.append(sum, pre);
   body.appendChild(det);
   $("detail-dialog").showModal();
@@ -532,15 +552,15 @@ function openDeviceDetail(device) {
     ["장치 ID", device.device_id], ["이름", device.name], ["연결 상태", device.connection_state],
     ["배터리", status.battery_percent == null ? "-" : `${status.battery_percent}%`],
     ["카메라", status.camera_state], ["VLM", status.vlm_state],
-    ["마지막 수신", device.last_seen_at], ["상태 갱신", status.received_at], ["앱 버전", device.app_version],
+    ["마지막 수신", agentTime(device.last_seen_at)], ["상태 갱신", agentTime(status.received_at)], ["앱 버전", device.app_version],
   ]) {
     const term = document.createElement("dt"); term.textContent = label;
     const description = document.createElement("dd"); description.textContent = value ?? "-";
     fields.append(term, description);
   }
   const raw = document.createElement("details");
-  const summary = document.createElement("summary"); summary.textContent = "장치 원본 JSON 보기";
-  const pre = document.createElement("pre"); pre.textContent = JSON.stringify(device, null, 2);
+  const summary = document.createElement("summary"); summary.textContent = "장치 JSON 보기 (로컬 시각)";
+  const pre = document.createElement("pre"); pre.textContent = JSON.stringify(localJSON(device), null, 2);
   raw.append(summary, pre); section.append(heading, fields, raw);
   if (last) {
     const observation = document.createElement("h3"); observation.textContent = "최근 관찰 원문";
@@ -756,7 +776,7 @@ $("analysis-form").addEventListener("submit", async (e) => {
   $("analysis-answer").innerHTML = "";
   let answer = "";
   try {
-    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Seoul";
+    const timezone = localTimezone();
     const response = await api("/api/v1/analysis", {
       method: "POST", headers: authHeaders(), signal: controller.signal,
       body: JSON.stringify({ prompt, timezone }),
@@ -823,8 +843,8 @@ const AGENT_ERRORS = {
 };
 function agentError(code, message) { return AGENT_ERRORS[code] || toKo(code, message); }
 function agentTime(value) {
-  const date = new Date(value);
-  return value && !isNaN(date.getTime()) ? date.toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) + " (서울)" : "시각 미확인";
+  const date = displayDate(value);
+  return date ? date.toLocaleString("ko-KR", { timeZone: localTimezone(), hourCycle: "h23", timeZoneName: "shortOffset" }) + ` (${localTimezone()})` : "시각 미확인";
 }
 function agentProgress(text = "") {
   if (text.includes("감시")) return "감시 작업 처리 중…";
@@ -920,7 +940,7 @@ $("agent-form").addEventListener("submit", async event => {
   event.preventDefault();
   if (agentRun) return;
   const prompt = $("agent-prompt").value.trim();
-  if (!prompt) { $("agent-status").textContent = "장치와 기간을 포함한 질문을 입력하세요."; return; }
+  if (!prompt) { $("agent-status").textContent = "감시 조건이나 질문을 입력해 주세요."; return; }
   const exchange = document.createElement("article"); exchange.className = "agent-exchange";
   const userLabel = document.createElement("h3"); userLabel.textContent = "질문";
   const question = document.createElement("p"); question.className = "agent-question"; question.textContent = prompt;
@@ -942,7 +962,7 @@ $("agent-form").addEventListener("submit", async event => {
   messages.scrollTop = messages.scrollHeight;
   try {
     const response = await fetch("/api/v1/agent", { method: "POST", headers: authHeaders(),
-      signal: run.controller.signal, body: JSON.stringify({ prompt, timezone: "Asia/Seoul", conversation_id: agentConversationId, turn_id: agentUUID() }) });
+      signal: run.controller.signal, body: JSON.stringify({ prompt, timezone: localTimezone(), conversation_id: agentConversationId, turn_id: agentUUID() }) });
     if (agentRun !== run) return;
     if (response.status === 401 || response.status === 403) { showLogin(); return; }
     if (!response.ok) {
@@ -960,7 +980,7 @@ $("agent-form").addEventListener("submit", async event => {
       if (update.type === "done") {
         const histories = run.sources.filter(s => s.tool === "get_observation_history" || s.tool === "get_event_history");
         const empty = histories.length && histories.every(s => s.count === 0) && !run.sources.some(s => s.tool === "request_visual_analysis" && s.status === "completed");
-        status.textContent = update.partial ? "일부 결과입니다. 확인하지 못한 범위와 불확실성을 확인하세요." : (empty ? "분석 완료 · 조회된 기록이 없습니다." : "분석 완료");
+        status.textContent = update.clarification_required ? "추가 정보 필요" : update.partial ? "일부 결과입니다. 확인하지 못한 범위와 불확실성을 확인하세요." : (empty ? "분석 완료 · 조회된 기록이 없습니다." : "분석 완료");
       }
       if (update.type === "error") {
         status.classList.add("error");
@@ -980,7 +1000,7 @@ $("agent-form").addEventListener("submit", async event => {
 const MONITOR_STATUS = { active: "실행 중", paused: "일시정지", expired: "만료", cancelled: "취소" };
 function monitorText(tag, text, className = "") {
   const element = document.createElement(tag);
-  element.textContent = text; element.className = className;
+  element.textContent = localTimeText(text); element.className = className;
   return element;
 }
 function monitorButton(text, action, id, session) {
@@ -1267,8 +1287,8 @@ $("timeline-delete-btn").addEventListener("click", async () => {
     if (historyCleanupRun !== run) return;
     if (!response.ok) throw new Error(plan.detail?.message || "삭제 대상을 확인하지 못했습니다. 창을 닫고 다시 시도하세요.");
     run.plan = plan;
-    const cutoff = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "medium", timeStyle: "medium" }).format(new Date(plan.cutoff));
-    $("history-cleanup-preview").textContent = `최근 ${plan.keep_days}일을 보관합니다.\n${cutoff} (한국시간) 이전의 보고 ${plan.delete_reports.toLocaleString()}건·이벤트 ${plan.delete_events.toLocaleString()}건을 삭제합니다.\n예상 잔여 기록: ${plan.remaining_messages.toLocaleString()}건`;
+    const cutoff = new Intl.DateTimeFormat("ko-KR", { timeZone: localTimezone(), dateStyle: "medium", timeStyle: "medium" }).format(new Date(plan.cutoff));
+    $("history-cleanup-preview").textContent = `최근 ${plan.keep_days}일을 보관합니다.\n${cutoff} (${localTimezone()}) 이전의 보고 ${plan.delete_reports.toLocaleString()}건·이벤트 ${plan.delete_events.toLocaleString()}건을 삭제합니다.\n예상 잔여 기록: ${plan.remaining_messages.toLocaleString()}건`;
     if (!plan.delete_total) $("history-cleanup-preview").textContent += "\n삭제할 이전 기록이 없습니다.";
     $("history-cleanup-confirm").textContent = `${plan.delete_total.toLocaleString()}건 삭제`;
     $("history-cleanup-confirm").disabled = plan.delete_total === 0;

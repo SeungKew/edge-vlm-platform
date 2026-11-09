@@ -22,8 +22,9 @@ from pydantic import ValidationError
 from . import analysis, auth, config
 from .agent_tools import AgentTools, DevicesArgs, HistoryArgs, ToolError, VisualAnalysisArgs
 from .db import Database
+from .display_time import format_local_time, localize_iso_text
 from .queries import QueryService, VisualAnalysisTool
-from .agent_monitor import MONITOR_TOOL_SCHEMAS, MonitorTools, MonitorContext, CreateJobArgs, explicit_person_alert
+from .agent_monitor import MONITOR_TOOL_SCHEMAS, MonitorTools, MonitorContext, CreateJobArgs, explicit_person_alert, explicit_obstacle_alert, apply_duration_default
 from .agent_sms import SMS_TOOL_SCHEMAS, SmsTools, immediate_sms_intent, sms_answer
 from .sms import SmsService
 from .monitor_sms import conditional_sms
@@ -64,6 +65,7 @@ def _check_auth(authorization: str | None) -> None:
 def _system_prompt(timezone: str, *, now: datetime | None = None) -> str:
     now = now if now is not None else analysis.local_now(ZoneInfo(timezone))
     return config.prompt_text("agent_system", now=now.isoformat(), timezone=timezone) + (
+        f" 신규 감시의 기간/종료 생략 시 서버 기본 기간은 {config.MONITOR_DEFAULT_DURATION_SEC}초입니다. 명시한 기간/종료는 우선합니다. "
         f" 감시 등록 기본값은 연속확인 {config.MONITOR_DEFAULT_CONFIRMATIONS}회, "
         f"재알림 최소 간격 {config.MONITOR_DEFAULT_COOLDOWN_SEC}초입니다. "
         "사용자가 값을 명시하지 않으면 이 기본값을 사용하세요."
@@ -236,14 +238,11 @@ def _timestamp(value: object) -> datetime | None:
 
 def _display_time(value: object, timezone_name: str) -> str:
     """Render an aware source instant without changing its stored representation."""
-    parsed = _timestamp(value)
-    if parsed is None:
-        return "미확인"
-    return parsed.astimezone(ZoneInfo(timezone_name)).strftime("%Y-%m-%d %H:%M:%S %z") + f" ({timezone_name})"
+    return format_local_time(value, timezone_name)
 
 
 async def _creation_arguments(client: analysis.AsyncOpenAI, prompt: str, device_id: str,
-                              timezone_name: str, now: datetime) -> dict:
+                              timezone_name: str, now: datetime, *, default_duration_seconds: int | None = None) -> dict:
     """Recover arguments from the user alone when native tool selection was ignored."""
     schema = CreateJobArgs.model_json_schema()
     schema['properties']['device_id']['enum'] = [device_id]
@@ -254,7 +253,7 @@ async def _creation_arguments(client: analysis.AsyncOpenAI, prompt: str, device_
                     '명령/설정이 모호하면 빈 객체를 반환하고 조건/기간/번호를 추측하지 마세요. 스키마: '
                     + _json(schema))
     messages = [{'role': 'system', 'content': instructions}, {'role': 'user', 'content': _json({
-        'request': prompt, 'device_id': device_id, 'timezone': timezone_name, 'now': now.isoformat()})}]
+        'request': prompt, 'device_id': device_id, 'timezone': timezone_name, 'now': now.isoformat(), 'default_duration_seconds': default_duration_seconds})}]
     if len(_json(messages).encode('utf-8')) > config.LOCAL_LLM_MAX_CONTEXT_BYTES:
         raise ToolError('TOO_MUCH_DATA', '감시 등록 인자 해석 자료가 입력 한도를 넘습니다.')
     async with asyncio.timeout(config.AGENT_LLM_TIMEOUT_SEC):
@@ -265,7 +264,10 @@ async def _creation_arguments(client: analysis.AsyncOpenAI, prompt: str, device_
             or response.choices[0].message.tool_calls):
         raise ToolError('LLM_INCOMPLETE', '감시 등록 인자가 끝까지 생성되지 않았습니다.')
     try:
-        parsed = CreateJobArgs.model_validate_json(response.choices[0].message.content)
+        values = json.loads(response.choices[0].message.content)
+        if isinstance(values, dict):
+            values = apply_duration_default(values, default_duration_seconds)
+        parsed = CreateJobArgs.model_validate(values)
     except (ValueError, TypeError):
         raise ToolError('MONITOR_CLARIFY', '로컬 모델이 감시 등록 인자를 올바른 형식으로 반환하지 않았습니다. 감시를 등록하지 않았습니다.') from None
     if parsed.device_id != device_id:
@@ -301,9 +303,10 @@ def _answer(text: str, sources: list[dict], *, timezone_name: str = "Asia/Seoul"
 
 
 def _answer_core(text: str, sources: list[dict], *, timezone_name: str = "Asia/Seoul") -> str:
+    text = localize_iso_text(text, timezone_name)
     monitor_sources = [source for source in sources if source["tool"] in MONITOR_TOOL_SCHEMAS]
     if monitor_sources:
-        receipts = [f"Job {source['job_id']} · {source['device_id']} · {source['status']} · 만료 {source['expires_at']}"
+        receipts = [f"Job {source['job_id']} · {source['device_id']} · {source['status']} · 만료 {_display_time(source['expires_at'], timezone_name)}"
                     if "job_id" in source else f"{source['tool']}: {source['count']}건" for source in monitor_sources]
         return text + "\n감시 도구에서 확인한 결과:\n" + "\n".join(receipts)
     histories = [s for s in sources if s["tool"] in ("get_observation_history", "get_event_history")]
@@ -363,6 +366,7 @@ def _conceptual_answer_allowed(prompt: str) -> bool:
 
 
 def _final_answer(text: str, sources: list[dict], monitor: MonitorTools, prompt: str, *, timezone_name: str = "Asia/Seoul") -> str:
+    text = localize_iso_text(text, timezone_name)
     if any(source["tool"] in SMS_TOOL_SCHEMAS for source in sources):
         return _answer(text, sources, timezone_name=timezone_name)
     if monitor.active and monitor.needs_deterministic_answer:
@@ -455,21 +459,31 @@ class AgentService:
                     else:
                         context.last_prompt = request.prompt
                     day_period = explicit_calendar_day(request.prompt, request_now)
-                    monitor = MonitorTools(store, authorization, request.prompt, context, trace_id)
+                    monitor = MonitorTools(store, authorization, request.prompt, context, trace_id, timezone_name=request.timezone)
+                    period_question = monitor.creation_condition_question()
+                    if period_question is not None:
+                        yield analysis.sse('delta', text=period_question)
+                        yield analysis.sse('done', sources=[], request_id=trace_id, partial=False, clarification_required=True)
+                        return
                     person_alert = explicit_person_alert(request.prompt)
-                    if person_alert is not None and monitor.kind == 'create':
-                        targets = monitor.person_alert_targets(person_alert[2])
+                    obstacle_alert = explicit_obstacle_alert(request.prompt)
+                    direct_alert = person_alert or obstacle_alert
+                    if direct_alert is not None and monitor.kind == 'create':
+                        condition = ('사람이 존재함' if person_alert else
+                                     ('작업 통로' if re.search(r'작업\s+통로', request.prompt) else '통로') + '에 장애물이 존재함')
+                        body = '사람이 발견되었습니다.' if person_alert else condition.replace('존재함', '발견되었습니다.')
+                        targets = monitor.person_alert_targets(direct_alert[2])
                         if not targets:
                             raise ToolError('MONITOR_CLARIFY', '현재 연결된 장치가 없습니다. 장치를 연결한 뒤 다시 요청해 주세요.')
-                        yield analysis.sse('status', text='요청한 사람 출현 알림을 등록하고 있습니다…')
+                        yield analysis.sse('status', text='요청한 조건 알림을 등록하고 있습니다…')
                         for index, device_id in enumerate(targets):
                             if index >= config.AGENT_MAX_TOOL_CALLS:
                                 raise ToolError('AGENT_LIMIT', '감시 등록 도구 실행 한도에 도달했습니다.')
-                            values = {'device_id': device_id, 'condition_text': '사람이 존재함',
-                                      'mode': 'event_driven', 'duration_seconds': person_alert[0]}
-                            if person_alert[1] is not None:
-                                values['sms_action'] = {'device_id': device_id, 'to': person_alert[1],
-                                                        'text': '사람이 발견되었습니다.'}
+                            values = {'device_id': device_id, 'condition_text': condition,
+                                      'mode': 'event_driven', 'duration_seconds': direct_alert[0]}
+                            if direct_alert[1] is not None:
+                                values['sms_action'] = {'device_id': device_id, 'to': direct_alert[1],
+                                                        'text': body}
                             _check_auth(authorization)
                             async with asyncio.timeout(config.AGENT_TOOL_TIMEOUT_SEC):
                                 parsed = CreateJobArgs.model_validate(values)
@@ -523,6 +537,7 @@ class AgentService:
                             if name in MONITOR_TOOL_SCHEMAS:
                                 if name == "create_monitor_job":
                                     from .agent_monitor import CreateJobArgs
+                                    args = monitor.prepare_creation_values(args)
                                     parsed = CreateJobArgs.model_validate(args)
                                     await monitor.jobs.validate_sms_registration(parsed, monitor.creation_key(parsed.device_id), authorization,
                                         self.sms_service.manager if self.sms_service else None)
@@ -754,7 +769,7 @@ class AgentService:
                                         _check_auth(authorization)
                                         yield analysis.sse('status', text='감시 조건을 확인해 서버에서 등록하고 있습니다…')
                                         values = await _creation_arguments(client, request.prompt, change_target,
-                                                                           request.timezone, request_now)
+                                                                           request.timezone, request_now, default_duration_seconds=monitor.default_creation_duration())
                                         _check_auth(authorization)
                                         pending = (monitor.default_creation_targets if monitor.default_creation_targets is not None
                                                    else (change_target,))

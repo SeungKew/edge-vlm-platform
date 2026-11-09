@@ -77,15 +77,27 @@ def test_crud_and_no_execution(setup: dict) -> None:
     {"duration_seconds": None, "duration_text": "잠시 동안"},
     {"duration_seconds": None, "duration_text": "0시간"},
 ])
-def test_invalid_input(setup: dict, change: dict) -> None:
-    assert create(setup, body(**change)).status_code == 422
+def test_invalid_input_and_omitted_period_default(setup: dict, change: dict) -> None:
+    response = create(setup, body(**change))
+    if change == {"duration_seconds": None}:
+        assert response.status_code == 201
+        row = response.json()
+        assert (datetime.fromisoformat(row['expires_at']) - datetime.fromisoformat(row['starts_at'])).total_seconds() == 86400
+    else:
+        assert response.status_code == 422
 
 
 def test_missing_device_and_period(setup: dict) -> None:
     for field in ("device_id", "duration_seconds"):
         payload = body()
         payload.pop(field)
-        assert create(setup, payload).status_code == 422
+        response = create(setup, payload)
+        if field == "duration_seconds":
+            assert response.status_code == 201
+            row = response.json()
+            assert (datetime.fromisoformat(row['expires_at']) - datetime.fromisoformat(row['starts_at'])).total_seconds() == 86400
+        else:
+            assert response.status_code == 422
     assert create(setup, body(device_id="unknown")).status_code == 404
 
 

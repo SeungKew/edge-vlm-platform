@@ -1,5 +1,38 @@
 # 진행 기록
 
+## 2026-11-09 — 감시 기간 기본24시간 및 통로 장애물 JSON 실패 보완
+
+- 사용자 지정에 따라 기간 생략은 기본86400초로 변경했다(E-19/21/26, WEB-003, SRV-004/006). 앞선 기간누락 질문 정책은 대체하며 조건 자체가 없을 때만 질문한다. 변경 전에 결정/영향 시험을 기록했다. 기존 운영 조정·이미지·다른 미커밋 작업은 보존했다.
+- monitoring.defaults.duration_seconds와 EDGE_VLM_MONITOR_DEFAULT_DURATION_SEC를 추가했다. Agent는 원문에 기간/종료 단서가 없으면 모델의 임의 기간을 서버 기본값으로 교체한다. 관리 API도 기간 필드 전부 생략 시 같은 값을 사용한다. 명시 기간/종료·주기/최대한도를 보존하고 기존Job은 바꾸지 않는다. 설정 변경 뒤 같은 Idempotency-Key/turn 재시도는 기존 기간으로 비교하여 원래 Job을 반환한다. 답변에 기본 기간 적용과 로컬 만료를 표시한다.
+- 추가 신고의 `작업 통로에 장애물이 생기면 알려줘`는 기간 기본값만으로 해결되지 않는 모델JSON 생성 실패 경로였다. 원문 전체가 명확한 작업통로/통로 장애물 조건 알림이면 사람 출현과 동일한 기존 생성 서비스를 모델 없이 실행한다. 생략대상은 연결전체, 명시 대상/기간/선택적 단일SMS 번호를 보존한다. 등록 즉시 SMS를 발송하지 않는다. 부정/인용/복합/추가명령/오타/주기는 한정 파서에서 제외하며 일반 native/JSON 처리를 보존한다. 기간 선택화로 명시기간이 장치명에 포함되던 파싱도 회귀 시험으로 수정했다.
+- 신규 장애물 시험에서 명시대상 사례 실패를 재현 후 수정했다. 최종 집중 `.venv/bin/python -m pytest server/tests/test_obstacle_monitor_direct.py server/tests/test_monitor_default_duration.py server/tests/test_monitor_period_clarification.py server/tests/test_agent_monitor.py server/tests/test_person_monitor_direct.py server/tests/test_person_monitor_targets.py server/tests/test_monitor_creation_recovery.py server/tests/test_monitor_jobs.py -q --tb=short` → **247 passed, 1 warning (4.92s)**. 이후 추가한 파서 부정/복합8건까지 전체 회귀에서 통과했다. native/JSON 기본값 검증은 직접 형식과 다른 `쌓이면`으로 경로를 명확히 분리했다. 로그 `/tmp/edge-vlm-default-obstacle-focused.log`.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1092 passed, 6 failed, 1 warning (44.54s)**. 기존 LLM설정경계2·runtime기대값2·SMS한도2 실패로 이전 회귀와 동일하며 사용자 운영 설정을 수정하거나 시험을 skip하지 않았다. 로그 `/tmp/edge-vlm-default-obstacle-full.log`. 샌드박스 내부 시험 정지로 중단 후 허용된 샌드박스 밖 실행으로 검증했다. 임시DB/합성장치/모의LLM만 사용했다.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py --timezone Asia/Seoul` → **1280/390 각각84 passed, failures=[]**. `node --check web/app.js`, `node --check server/tests/browser/agent_ui.js` 통과. 로그 `/tmp/edge-vlm-default-obstacle-ui.log`. UI 안내/캐시20261109-monitor-default-day1, Agent/감시/런타임 문서·README/env 예시를 갱신했다.
+- 적용은 서버 재시작·웹 새로고침 필요. **NOT RUN:** 실제 로컬 모델/운영재시작·배포/운영DB Job 생성/Android·VLM·SIM발송/M5. 실제 사용 문장이 아닌 임의 자연어 전체를 모델 없이 해석한다고 주장하지 않는다.
+
+## 2026-11-09 — 조건 알림에 빠진 감시 기간을 질문
+
+- 사용자 `작업 통로에 장매물이 생기면 알려줘`는 조건 알림 의도가 있지만 필수 감시 기간이 없다. 기존 정책상 기간을 만들 수 없는데도 생성 도구 미실행/대상·기간을 확인하라는 일반 안내와 분석 완료로 표시됐다. 오타를 실제 실패 원인으로 단정하지 않고 원문을 유지한다. E-19, WEB-003, SRV-004/006, NFR-007/008/011 보완이며 결정·영향 시험을 구현 전에 기록했다.
+- 조건+알려줘 형태의 create 요청에 명시 기간/종료도 시간 단서도 없으면 등록 전 필요한 기간만 묻는다. 모델/생성 도구를 호출하지 않고 기간을 포함한 전체 요청을 다시 입력하도록 안내한다. 숫자/한국어 기간·오늘/내일·종료/시각/계속/당분간 등 단서가 있으면 기존 해석 경로를 보존하며 기본/무기한 기간을 만들지 않는다. 장치 생략의 현재 연결 전체와 기존 기간/인가·도구 정책을 바꾸지 않았다.
+- 관리자 SSE done의 선택적 clarification_required=true를 웹이 추가 정보 필요로 표시한다. 실제 등록/분석 완료나 오류로 표시하지 않는다. device WS/DB/API 입력 스키마는 변경하지 않았고 기존 클라이언트는 선택 필드를 무시할 수 있다. JS 캐시를20261109-monitor-period1로 갱신했다. 기간만 답하는 새 후속 등록 기능은 추가하지 않았으며 전체 요청 재입력 방식임을 안내/문서에 명시했다.
+- TDD: 신규17건을17실패로 재현했다. 오타/정상 조건·대상명시×연결1/2대6건에서 모델503이어도질문/clarification/원문보존·등록0건/전송없음을 검증했다. 자연어 기간/종료8건과 부정/인용/설명3건은 질문으로 덮어쓰지 않는다. 기존 회귀1건은 장치가 생략되어도 연결 장치를 사용하는 기존 정책에 맞춰 기간·clarification·미등록을 검증하도록 보완했다. 기존 시험 삭제/skip 없음.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_monitor_period_clarification.py server/tests/test_agent_monitor.py server/tests/test_agent_language.py server/tests/test_person_monitor_direct.py server/tests/test_person_monitor_targets.py server/tests/test_monitor_creation_recovery.py server/tests/test_monitor_sms.py server/tests/test_agent_repeat.py -q --tb=short` → **265 passed, 1 warning (3.24s)**. 로그 `/tmp/edge-vlm-period-question-focused.log`.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py --timezone Asia/Seoul` → **1280/390 각각84 passed, failures=[] (168검사)**. 기간 질문 delta→clarification done이 추가정보필요이며 오류가 아님을 신규 흐름으로 검증했다. node --check web/app.js 및 server/tests/browser/agent_ui.js, git diff --check 통과. 로그 `/tmp/edge-vlm-period-question-ui.log`.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1058 passed, 6 failed, 1 warning (45.21s)**. 기존 test_llm_config bad값2건·runtime기본값/기존Job2건·SMS한도2건의 설정 기대 불일치로 앞선 회귀와 같으며 전체통과로 표시하지 않는다. 기존 Starlette/httpx deprecation 경고1건이다. 로그 `/tmp/edge-vlm-period-question-full.log`. 임시DB·모의LLM/API/SSE·합성소켓만 사용했다.
+- docs/agent.md에 기존 기간필수/전체 요청 재입력과 표시 상태를 기록했다. 적용은 **서버 재시작 및 웹 새로고침**이다. 기존 운영설정/미커밋작업은 보존했다. **NOT RUN:** 실제모델의 오타/조건 이해·운영재시작/배포/Job·DB·실제Android/VLM/SMS/M5.
+
+## 2026-11-09 — 사용자에게 표시하는 시각을 브라우저 로컬 시간대로 통일
+
+- 사용자 요청으로 점검에서 찾은 UTC 원문 표시와 브라우저/서울 고정 혼용을 수정했다. E-13/34, WEB-001/002/003, SRV-004/006, NFR-002/007/008 관련이며 구현 전에 보완 결정/영향 시험을 기록했다. 기존 runtime-config.json 운영 조정과 별도 이미지 원본·다른 미커밋 작업은 보존했다.
+- server/app/display_time.py에 공유 표시 변환을 추가하고 기존 Agent 촬영/부분 답변과 감시 등록/상태/목록·알림의 만료/관찰 시각에 적용했다. MonitorTools가 현재 요청 timezone을 받으며 원본 결과/출처는 변환하지 않는다. 감시 영수증의 보조 출처도 같은 기준이다. 본문에 명시된 날짜·시간대 포함 ISO는 표시용으로 변환하며 naive/날짜만/잘못된 날짜는 추측하지 않는다. DST의 반복 현지 시각은 오프셋으로 구분한다.
+- 웹은 localTimezone()의 브라우저 IANA 시간대를 Agent와 기간 분석 요청에 전달한다. 조회근거·감시/사진·보고/장치 상세·툴팁/알림·기록정리 미리보기도 같은 기준으로 표시한다. 알림/모델/단말 본문의 명시 ISO 시각은 렌더링 때 변환하며 분할 SSE도 누적 원문을 기준으로 처리한다. 초를 생략한 ISO와 한글 조사에 붙은 시각도 처리한다. JSON 펼치기는 로컬 표시 복사본을 만들고 라벨을 바꿨으며 저장/전송 원본은 그대로다. HTML 실행 방지와 데이터 불변성을 유지했다. JS 캐시를20261109-local-all1로 갱신했다.
+- DB/WS/API ISO 및 조회/보관 경계·중복/ACK·인가·사용자가 직접 지정한 SMS 인용 본문은 보존한다. 날짜 없는 자연어 시간/모델이 잘못 생성한 임의 시각을 정확히 해석했다고 주장하지 않는다. 브라우저 시간대를 확인할 수 없을 때만 Asia/Seoul을 기본으로 사용한다. 새 의존성/API/스키마는 없다.
+- TDD: 신규7건을7실패/기존6통과로 재현했다. 최종 신규Python10건은 서울/뉴욕의 감시 등록·목록·알림, 원본 결과 불변/보조 영수증, 직접 등록 요청 timezone 전달/DB원본 보존, DST 반복 시각2건 및 본문ISO/naive·invalid·한글조사/초생략을 검증한다. 기존 native 영수증 기대1건은 로컬 표시 의미를 검사하도록 바꿨다. 기존 시험 삭제/skip 없음.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_agent_display_time.py server/tests/test_agent.py server/tests/test_agent_monitor.py server/tests/test_agent_multistep.py server/tests/test_agent_history_summary.py server/tests/test_agent_repeat.py server/tests/test_person_monitor_direct.py server/tests/test_person_monitor_targets.py server/tests/test_analysis.py -q --tb=short` → **300 passed, 1 warning (4.62s)**. 로그 `/tmp/edge-vlm-all-local-focused.log`.
+- Chromium harness에 선택적 --timezone을 추가했다. 서울1280/390 각각82검사, 최종 뉴욕 각각84검사·다크 각각83검사, 뉴욕 감시 각각47검사·사진 각각23검사·대시보드1366/1920/1024/768/390에서80/80/76/77/77검사가 모두통과(failures=[]). 상세/장치/툴팁·JSON 복사본/원본 불변·본문 분할/초생략·브라우저timezone·DST/HTML비실행을 확인했다. 서울/다크/다른화면은 초생략 분기 추가 전 동일한 전체ISO형식으로 검증했고 최종 뉴욕 회귀는 초생략도 포함했다. 뉴욕 다크 모바일 focused 캡처를 검토했다. 로그 `/tmp/edge-vlm-all-local-{seoul,new-york,dark,monitor,dashboard,photos}.log`. node --check web/app.js·server/tests/browser/agent_ui.js·dashboard_ui.js, git diff --check 통과.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1041 passed, 6 failed, 1 warning (44.75s)**. 실패는 기존 test_llm_config bad값2건·runtime기본값/기존Job2건·SMS한도2건의 설정 기대 불일치로 앞선 전체회귀와 동일하다. 전체통과로 표시하지 않는다. 기존 Starlette/httpx deprecation 경고1건. 로그 `/tmp/edge-vlm-all-local-full.log`. 첫 전체검사 뒤 초생략ISO 누락을 보완하여 관련검사·뉴욕브라우저·전체검사를 다시 수행했다.
+- README·docs/agent.md·monitor-jobs.md의 시간대 정책/표시용 JSON을 갱신했다. 적용은 **서버 재시작 및 웹 새로고침**이다. **NOT RUN:** 운영재시작/배포·운영DB/실제모델의 자연어 시간표현·Android/VLM/SMS/M5. 모든 검증은 임시DB/모의LLM·API/SSE/합성소켓으로 수행했다.
+
 ## 2026-11-09 — 누적 서버·웹 변경 커밋 준비
 
 - 사용자 커밋 요청에 따라 현재 서버/웹 구현과 관련 프롬프트·테스트·문서를 함께 커밋한다. 기존 runtime-config.json의 운영 조정값(confirmations/도구기한/VLM횟수/SMS한도)은 작업 트리에 보존하고, 새 agent_request 프롬프트 경로만 커밋에 포함한다. 별도 docs/design 이미지 원본은 포함하지 않는다. 웹에 실제 사용되는 안내 이미지는 HTML과 함께 포함한다.

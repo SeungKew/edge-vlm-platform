@@ -83,10 +83,15 @@ def test_registered_tools_and_service_results(store: Database, authorization: st
     ("1번 현장을 1초마다 확인해서 통로가 막히면 2시간 동안 알려줘.", {"mode": "periodic_query", "interval_seconds": 1, "duration_seconds": 7200}),
     ("앞으로 48시간 동안 1번 현장에서 사람이 나타나면 알려줘.", {"duration_seconds": 172800}),
 ])
-def test_missing_or_invented_arguments_never_create(store: Database, authorization: str, prompt: str, changes: dict) -> None:
+def test_missing_or_invented_arguments_respect_defaults_and_guards(store: Database, authorization: str, prompt: str, changes: dict) -> None:
     # 장치 생략은 현재 연결 장치 전체가 기본 대상이다. 연결이 없으면 등록 불가.
     if prompt == "앞으로 3시간 동안 사람이 나타나면 알려줘.":
         store.set_offline("phone001")
+    if prompt in ("사람이 나타나면 알려줘.", "1번 현장에서 사람이 나타나면 알려줘."):
+        from datetime import datetime
+        row = tools(store, authorization, prompt).execute("create_monitor_job", args(**changes))
+        assert (datetime.fromisoformat(row['expires_at']) - datetime.fromisoformat(row['starts_at'])).total_seconds() == 86400
+        return
     with pytest.raises(ToolError):
         tools(store, authorization, prompt).execute("create_monitor_job", args(**changes))
     assert store.conn.execute("SELECT count(*) FROM monitor_jobs").fetchone()[0] == 0
@@ -131,7 +136,7 @@ async def test_native_create_and_followup_refs(store: Database, authorization: s
     assert events[-1]["type"] == "done"
     actual = MonitorService(store).list(authorization)[0]
     text = "".join(e.get("text", "") for e in events if e["type"] == "delta")
-    assert actual["job_id"] in text and "event_driven" in text and actual["expires_at"] in text
+    assert actual["job_id"] in text and "event_driven" in text and agent._display_time(actual["expires_at"], "Asia/Seoul") in text
     reply = json.loads(llm["bodies"][1]["messages"][-1]["content"])
     assert reply["job_id"] == actual["job_id"]
     llm["replies"] = [[call("pause_monitor_job", "{}")], "중지했습니다."]
@@ -177,7 +182,7 @@ async def test_native_list_alerts_and_missing_context(store: Database, authoriza
     llm["replies"] = [[call("create_monitor_job", json.dumps(args()))], "생성했습니다."]
     result = await collect(agent.AgentService(asyncio.Lock()).events(store, AgentRequest(prompt="사람이 나타나면 알려줘."), authorization))
     text = "".join(e.get("text", "") for e in result if e["type"] == "delta")
-    assert "장치" in text and "기간" in text and not MonitorService(store).list(authorization)
+    assert "기본 24시간" in text and not result[-1].get("clarification_required") and len(MonitorService(store).list(authorization)) == 1
 
 
 @pytest.mark.parametrize("prompt", ["1번 현장 감시를 취소하지 않고 현재 상황만 확인해 줘.",
@@ -463,7 +468,7 @@ async def test_start_without_details_gets_clarification_not_rejection(
         store, AgentRequest(prompt="감시 시작해줘"), authorization))
     text = "".join(e.get("text", "") for e in events if e["type"] == "delta")
     assert "감시 등록 지시가 없습니다" not in text
-    assert "감시가 등록되지 않았습니다" in text and "장치" in text
+    assert "조건" in text and events[-1]["clarification_required"]
     assert not MonitorService(store).list(authorization)
 
 
@@ -580,7 +585,8 @@ def test_plain_create_not_forced_without_valid_request(store: Database, authoriz
     if prompt == '앞으로 3시간 동안 사람이 나타나면 알려줘.':
         store.set_offline("phone001")
     store.upsert_device('phone002', 'synthetic')
-    assert tools(store, authorization, prompt).required_change() is None
+    expected = ('create_monitor_job', 'phone001') if prompt == '1번 현장에서 사람이 나타나면 알려줘.' else None
+    assert tools(store, authorization, prompt).required_change() == expected
     assert MonitorService(store).list(authorization) == []
 
 

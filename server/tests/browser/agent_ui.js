@@ -151,7 +151,7 @@ window.fetch = async (url, options = {}) => {
     }
     check("예시는 자동 질의하지 않음", __mock.agents.length === beforeExamples);
     const first = await send("어제 오후 3~6시 변화 <img src=x onerror=alert(1)>");
-    check("인증 및 명시 시간대", first.options.headers.Authorization === "Bearer synthetic-browser-admin" && first.body.timezone === "Asia/Seoul");
+    check("인증 및 명시 시간대", first.options.headers.Authorization === "Bearer synthetic-browser-admin" && first.body.timezone === localTimezone());
     check("대화·요청 UUID 전달", /^[0-9a-f-]{36}$/.test(first.body.conversation_id) && /^[0-9a-f-]{36}$/.test(first.body.turn_id));
     $("agent-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     check("중복 요청 방지", __mock.agents.length === 1 && $("agent-send").disabled);
@@ -163,12 +163,33 @@ window.fetch = async (url, options = {}) => {
     await complete(first, "한글 답변 **변화** <img src=x onerror=alert(1)> 안전을 보장하지 않습니다.", [source]);
     check("질문과 답변 HTML 실행 방지", !last().querySelector("img") && last().querySelector("strong").textContent === "변화");
     check("UTF-8 분할 및 마크다운", last().querySelector(".agent-answer").textContent.includes("한글 답변"));
-    check("출처 장치와 서울 기간", last().querySelector(".agent-sources").textContent.includes("phone001") && last().querySelector(".agent-sources").textContent.includes("서울") && last().textContent.includes("2026"));
+    check("출처 장치와 로컬 기간", last().querySelector(".agent-sources").textContent.includes("phone001") && last().querySelector(".agent-sources").textContent.includes(localTimezone()) && last().textContent.includes("2026"));
     const denseSource = { ...source, count: 200, observations: Array.from({length: 200}, (_, i) => ({
       id: i + 1, received_at: "2026-10-29T15:30:00+09:00", device_timestamp: null,
       capture_timestamp: i ? "2026-10-29T15:29:00+09:00" : null })) };
     const timeProbe = renderStructured({ capture_timestamp: "2026-11-09T00:30:00Z" });
     check("상세 촬영 시각은 로컬 표시", timeProbe.querySelector("dd")?.textContent === fmtDT("2026-11-09T00:30:00Z") && !timeProbe.textContent.includes("T00:30:00Z"));
+    const auditStamp = "2026-11-09T03:00:00Z";
+    const auditRow = { device_id: "synthetic-time", type: "report", message_id: "display-time", received_at: auditStamp,
+      device_timestamp: auditStamp, payload: { text: `관찰 ${auditStamp}`, capture_timestamp: auditStamp, nested: [{at: auditStamp}] } };
+    const auditOriginal = JSON.stringify(auditRow);
+    check("시간대 변경에도 UTC 원문을 그대로 표시하지 않음", agentTime(auditStamp).includes(localTimezone()) && !agentTime(auditStamp).includes("T03:00:00Z"));
+    if (localTimezone() === "America/New_York") check("DST 반복 시각의 오프셋 구별", agentTime("2026-11-01T05:30:00Z") !== agentTime("2026-11-01T06:30:00Z"));
+    check("초를 생략한 ISO 시각도 변환", agentTime("2026-11-09T03:00Z") === agentTime(auditStamp) && !localTimeText("2026-11-09T03:00Z").includes("T03:00Z"));
+    check("한글 조사에 붙은 본문 시각도 변환", localTimeText(`촬영${auditStamp}입니다`).includes(agentTime(auditStamp)));
+    const timeRow = makeRow(auditRow);
+    check("타임라인 툴팁의 시각 로컬 변환", timeRow.firstElementChild.title.includes(agentTime(auditStamp)) && !timeRow.firstElementChild.title.includes(auditStamp));
+    openDetail(auditRow);
+    check("보고 상세 수신·단말 시각 로컬 변환", $("detail-meta").textContent.includes(agentTime(auditStamp)) && !$("detail-meta").textContent.includes(auditStamp));
+    check("본문 ISO 시각 로컬 변환", $("detail-body").querySelector(".md-body").textContent.includes(agentTime(auditStamp)));
+    check("JSON 표시 복사본만 로컬 변환", !$("detail-payload").textContent.includes(auditStamp) && $("detail-payload").textContent.includes(localTimezone()) && JSON.stringify(auditRow) === auditOriginal);
+    $("detail-dialog").close();
+    openDeviceDetail({device_id: "synthetic-time", connection_state: "offline", last_seen_at: auditStamp, status: {received_at: auditStamp}});
+    const stateFields = [...$("detail-body").querySelectorAll("dd")].map(node => node.textContent);
+    check("장치 상세 마지막수신·상태갱신 로컬 변환", stateFields.filter(text => text === agentTime(auditStamp)).length === 2);
+    check("장치 JSON도 로컬 표시", !$("detail-body").querySelector("pre").textContent.includes(auditStamp));
+    $("detail-dialog").close();
+    check("날짜만·시간대미지정·잘못된 시각은 추측하지 않음", localTimeText("2026-11-09 2026-11-09T03:00:00 2026-02-30T03:00:00Z") === "2026-11-09 2026-11-09T03:00:00 2026-02-30T03:00:00Z" && agentTime(null) === "시각 미확인");
     const sourceProbe = document.createElement("div");
     sourceProbe.className = "agent-sources";
     last().appendChild(sourceProbe);
@@ -194,11 +215,24 @@ window.fetch = async (url, options = {}) => {
     await complete(second, "현재 프레임에 사람이 보입니다. 관찰 공백이 있을 수 있습니다.", [live]);
     check("대화 누적", document.querySelectorAll(".agent-exchange").length === 2);
     check("촬영 시각 및 중복 관찰 안내", last().textContent.includes("촬영") && last().textContent.includes("독립적인 확인 증거"));
+    const splitTime = await send("합성 시각 분할 응답");
+    emit(splitTime, {type: "delta", text: "관찰 2026-11-09T03:"});
+    emit(splitTime, {type: "delta", text: "00:00Z"});
+    emit(splitTime, {type: "done", sources: []});
+    splitTime.controller.close();
+    await wait(() => !$("agent-send").disabled);
+    check("분할 SSE 본문의 시각 로컬 변환", last().querySelector(".agent-answer").textContent.includes(agentTime(auditStamp)) && !last().querySelector(".agent-answer").textContent.includes(auditStamp));
     const smsSource = { tool: "send_sms", device_id: "phone001", request_id: "synthetic-sms-id", status: "unknown", error_code: "SMS_STATUS_UNKNOWN" };
     await complete(await send("합성 SMS 발송"), "SMS 발송 결과 미확인", [smsSource]);
     check("SMS 미확정 결과와 요청 ID 표시", last().querySelector(".agent-sources").textContent.includes("결과 미확인") && last().textContent.includes(smsSource.request_id) && last().textContent.includes("자동 재발송 없음"));
     await complete(await send("합성 SMS 상태 조회"), "단말 발송 성공", [{ ...smsSource, tool: "get_sms_status", status: "sent", error_code: null }]);
     check("SMS 발송 성공과 수신 확인 구분", last().querySelector(".agent-sources").textContent.includes("수신자 도착/열람 미확인"));
+    const needsPeriod = await send("감시 시작해줘");
+    emit(needsPeriod, {type: "delta", text: "어떤 조건을 감시할까요? 감시할 대상이나 상황을 입력해 주세요."});
+    emit(needsPeriod, {type: "done", clarification_required: true, partial: false, sources: []});
+    needsPeriod.controller.close();
+    await wait(() => !$("agent-send").disabled);
+    check("조건 질문은 등록 성공/분석 완료와 구분", last().querySelector(".agent-turn-status").textContent.includes("추가 정보") && !last().querySelector(".agent-turn-status").classList.contains("error") && last().querySelector(".agent-answer").textContent.includes("조건"));
     const failedCreate = await send("합성 감시 등록 실패");
     emit(failedCreate, { type: "delta", text: "감시가 등록되지 않았습니다. 발송 장치를 확인해 주세요." });
     emit(failedCreate, { type: "error", code: "MONITOR_CLARIFY", message: "발송 장치를 확인해 주세요.", partial: false, sources: [] });
