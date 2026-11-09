@@ -71,7 +71,7 @@ object CameraHelper {
                     PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
                     "ConnectVLM::CameraCaptureWakeLock"
                 ).apply {
-                    acquire(10000L)
+                    acquire(15000L)
                 }
             } catch (_: Exception) {
                 null
@@ -147,7 +147,7 @@ object CameraHelper {
         }, cameraHandler)
 
         val isScreenInteractive = powerManager?.isInteractive ?: true
-        val initialDelay = if (!isScreenInteractive) 350L else 0L
+        val initialDelay = if (!isScreenInteractive) 700L else 0L
 
         fun openCameraWithRetry(retryCount: Int) {
             try {
@@ -251,8 +251,8 @@ object CameraHelper {
 
                     override fun onError(camera: CameraDevice, error: Int) {
                         camera.close()
-                        if (retryCount < 2) {
-                            cameraHandler.postDelayed({ openCameraWithRetry(retryCount + 1) }, 400L)
+                        if (retryCount < 3) {
+                            cameraHandler.postDelayed({ openCameraWithRetry(retryCount + 1) }, 500L)
                         } else {
                             thread.quitSafely()
                             releaseLock()
@@ -269,8 +269,8 @@ object CameraHelper {
                     }
                 }, cameraHandler)
             } catch (e: Exception) {
-                if (retryCount < 2) {
-                    cameraHandler.postDelayed({ openCameraWithRetry(retryCount + 1) }, 400L)
+                if (retryCount < 3) {
+                    cameraHandler.postDelayed({ openCameraWithRetry(retryCount + 1) }, 500L)
                 } else {
                     thread.quitSafely()
                     releaseLock()
