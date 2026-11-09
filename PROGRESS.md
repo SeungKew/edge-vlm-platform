@@ -1,5 +1,10 @@
 # 진행 기록
 
+## 2026-11-09 — GitHub 원격 변경 병합
+
+- 커밋/푸시 요청 중 원격 선행 커밋으로 최초 push가 거절되어 origin/main을 fetch 후 병합했다. 원격 Android/APK 변경은 그대로 보존했으며 로컬에서 수정/검증하지 않았다. 공개 README 분리 구조를 유지하고 로컬 서버 개발 안내는 docs/development.md에 통합했다. AGENTS/TASKS/PROGRESS의 양쪽 기록을 보존했다.
+- 병합 충돌은 문서에만 발생했다. 내용/링크/충돌표식 및 git diff --check 검사를 수행했다. pytest·브라우저 재실행 NOT RUN(서버/web 코드는 직전 검증 결과와 동일). 운영 설정 조정과 별도 이미지 원본은 커밋에서 제외했다.
+
 ## 2026-11-09 — 감시 기간 기본24시간 및 통로 장애물 JSON 실패 보완
 
 - 사용자 지정에 따라 기간 생략은 기본86400초로 변경했다(E-19/21/26, WEB-003, SRV-004/006). 앞선 기간누락 질문 정책은 대체하며 조건 자체가 없을 때만 질문한다. 변경 전에 결정/영향 시험을 기록했다. 기존 운영 조정·이미지·다른 미커밋 작업은 보존했다.
@@ -179,6 +184,13 @@
 - 기존 조회/실행 지시와 필수 장치·기간·관찰 시각, 상반된 관찰·자료 부족·실패·불확실성·안전 비보장 지침은 유지했다. 길이는 모델 지침이며 강제 절단이 아니다. 사용자 승인 범위의 표현 조정으로 API/WS/DB/도구/모델 토큰 한도/설정을 변경하지 않았고 기존 미커밋 변경은 보존했다. 문구만 고정하는 테스트는 추가하지 않았다.
 - 검증: `.venv/bin/python -m pytest server/tests/test_agent.py server/tests/test_analysis.py -q --tb=short` → **66 passed, 1 warning (2.99s)**. 기존 Starlette/httpx deprecation 경고다. 최초 sandbox 실행이 출력 없이 대기해 해당 프로세스를 정리하고 sandbox 밖에서 임시 DB·모의 LLM으로 완료했다. 프롬프트 내용 검토 및 git diff --check 통과.
 - 적용: 프롬프트는 시작 시 캐시되므로 서버 재시작 후 새 질의부터 적용된다. **NOT RUN:** 실제 로컬 Qwen의 답변 길이/내용, 운영 재시작/배포, 브라우저, 전체 pytest(프롬프트 표현만 변경), 외부 단말/VLM/M5.
+## 2026-11-04 — 공개용 README 분리 및 개발 문서 이동
+
+- 공개 배포를 위해 기존 `README.md`(M2 개발 문서)를 `docs/development.md`로 `git mv`하고, 별도로 작성한 공개용 문서를 루트 `README.md`로 이동했다. 코드·API·설정·DB는 변경하지 않았다.
+- `docs/development.md`의 제목과 상단 안내를 개발 문서 기준으로 수정하고, 이동으로 깨지는 상대 링크를 보정했다. `docs/*` 링크는 같은 디렉터리 기준으로, `prompts/*`·`config.json`·`runtime-config.json`은 `../` 경로로 바꿨다. 외부 링크는 유지했다.
+- `AGENTS.md`의 Source of truth에 `docs/development.md`를 추가하고, 루트 `README.md`는 공개용 개요/설치 문서이며 내부 개발 상세는 `docs/development.md`에 둔다는 규칙을 명시했다. 루트 README의 관련 문서 표에도 `docs/development.md` 링크를 추가했다.
+- 검증: 두 문서의 상대 링크 대상 존재 확인, 비밀정보(토큰·실서버 도메인) 미포함 확인, `git diff --check` 통과. pytest/브라우저/Android 검증은 NOT RUN(문서만 변경). 운영 반영·배포 NOT RUN.
+- 남은 공개 정리(별도 작업): `AGENTS.md`/`PROGRESS.md`/`TASKS.md`/`.idea/`/APK·mapping.txt 노출, 하드코딩된 장치 토큰·실서버 도메인, `README_gitlab.md` 템플릿.
 
 ## 2026-11-04 — 라이트모드 콘텐츠 공통 배경 조정
 

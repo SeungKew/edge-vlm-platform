@@ -190,7 +190,7 @@ class MainViewModel : ViewModel() {
         val prefs: SharedPreferences = context.getSharedPreferences("connect_vlm_prefs", Context.MODE_PRIVATE)
         deviceId = prefs.getString("device_id", "phone001") ?: "phone001"
         serverWssUrl = prefs.getString("server_wss_url", "wss://www.skjlab.xyz") ?: "wss://www.skjlab.xyz"
-        deviceToken = prefs.getString("device_token", "QiBEES_IkNJWq9_cOmowJLB8fzTrPaU6R5t4Av6Y7bw") ?: "QiBEES_IkNJWq9_cOmowJLB8fzTrPaU6R5t4Av6Y7bw"
+        deviceToken = prefs.getString("device_token", "Input_Token") ?: "Input_Token" // gitleaks:allow
         endpointUrl = prefs.getString("endpoint_url", "http://localhost:8000/v1") ?: "http://localhost:8000/v1"
         modelName = prefs.getString("model_name", "Qwen2-VL-2B") ?: "Qwen2-VL-2B"
 
