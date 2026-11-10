@@ -70,7 +70,7 @@ async def test_history_then_current_obstacle(authorization: str, llm: dict) -> N
     assert events[-1]["type"] == "done"
     assert [s["tool"] for s in events[-1]["sources"]] == ["get_devices", "get_observation_history", "request_visual_analysis"]
     assert len(ws.messages) == 1 and ws.messages[0]["payload"]["capture_mode"] == "fresh_frame"
-    assert "2026-10-29 10:00:00 +0900 (Asia/Seoul)" in answer(events) and "2026-10-29 12:00:00 +0900 (Asia/Seoul)" in answer(events)
+    assert "2026-10-29 10:00:00" in answer(events) and "2026-10-29 12:00:00" in answer(events)
     assert not service.pending
 
 
@@ -168,7 +168,7 @@ async def test_third_visual_call_stops_with_partial_evidence(
     db, service, _ = await environment()
     ws = await connect(db, service, "phone001", "작업자 1명")
     llm["replies"] = [[call("request_visual_analysis", visual(), str(i))] for i in range(3)]
-    events = await execute(db, service, authorization, "현재 상태를 확인해 줘.")
+    events = await execute(db, service, authorization, "phone001의 현재 상태를 확인해 줘.")
     assert len(ws.messages) == 2 and len(llm["bodies"]) == 3
     assert events[-1]["code"] == "AGENT_LIMIT" and events[-1]["partial"]
     assert "한도" in answer(events) and "작업자 1명" in answer(events)

@@ -143,7 +143,7 @@ async def test_history_sources_and_untrusted_text(store: Database, authorization
     source = events[-1]["sources"][0]
     assert source["observations"][0]["capture_timestamp"] == "2026-10-29T01:00:00+09:00"
     answer = "".join(e.get("text", "") for e in events if e["type"] == "delta")
-    assert "2026-10-29 01:00:00 +0900 (Asia/Seoul)" in answer and "2026-10-30" in answer
+    assert "2026-10-29 01:00:00" in answer and "2026-10-30" in answer
 
 
 @pytest.mark.asyncio

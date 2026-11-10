@@ -93,9 +93,13 @@ function displayDate(value) {
   return calendar.getUTCFullYear() === +parts[1] && calendar.getUTCMonth() === +parts[2] - 1 && calendar.getUTCDate() === +parts[3] && !isNaN(date.getTime()) ? date : null;
 }
 function localTimeText(value) {
-  return String(value ?? "").replace(/(?<![\w])\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})(?![\w:+-])/g,
-    stamp => displayDate(stamp) ? agentTime(stamp) : stamp);
+  return String(value ?? "").replace(/(?<![\w])(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)[ \t]*(Z|[+-]\d{2}:?\d{2})(?:[ \t]*\((?:UTC|GMT|[A-Za-z_+-]+(?:\/[A-Za-z0-9_+.-]+)+)\))?(?![\w:+-])/g,
+    (original, date, clock, offset) => {
+      const stamp = `${date}T${clock}${offset}`;
+      return displayDate(stamp) ? agentTime(stamp) : original;
+    });
 }
+
 function localJSON(value) {
   if (typeof value === "string") return localTimeText(value);
   if (Array.isArray(value)) return value.map(localJSON);
@@ -790,7 +794,7 @@ $("analysis-form").addEventListener("submit", async (e) => {
       if (event.type === "status") $("analysis-status").textContent = event.text;
       if (event.type === "meta") {
         const fmt = value => new Date(value).toLocaleString("ko-KR", { timeZone: event.timezone });
-        $("analysis-range").textContent = `${fmt(event.start)} ~ ${fmt(event.end)} · ${event.timezone} · 기록 ${event.count}건`;
+        $("analysis-range").textContent = `${fmt(event.start)} ~ ${fmt(event.end)} · 기록 ${event.count}건`;
       }
       if (event.type === "delta") { answer += event.text; renderMD("analysis-answer", answer); }
       if (event.type === "done") $("analysis-status").textContent = "분석 완료";
@@ -844,16 +848,50 @@ const AGENT_ERRORS = {
 function agentError(code, message) { return AGENT_ERRORS[code] || toKo(code, message); }
 function agentTime(value) {
   const date = displayDate(value);
-  return date ? date.toLocaleString("ko-KR", { timeZone: localTimezone(), hourCycle: "h23", timeZoneName: "shortOffset" }) + ` (${localTimezone()})` : "시각 미확인";
+  if (!date) return "시각 미확인";
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+    timeZone: localTimezone(), year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+  }).formatToParts(date).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
 }
-function agentProgress(text = "") {
-  if (text.includes("감시")) return "감시 작업 처리 중…";
-  if (text.includes("기다리")) return "다른 분석이 끝나기를 기다리는 중…";
-  if (text.includes("스마트폰")) return "스마트폰에 질의 중…";
-  if (text.includes("기록과") || text.includes("기록 조회")) return "기록 조회 중…";
-  if (text.includes("로컬 LLM") || text.includes("결과 정리")) return "결과 정리 중…";
-  return "분석 요청 처리 중…";
+
+function agentProgress(update = {}) {
+  const text = typeof update.text === "string" && update.text.trim() ? localTimeText(update.text) : "질의 처리 중…";
+  const numbered = Number.isInteger(update.step) && Number.isInteger(update.total) && update.step >= 1 && update.step <= update.total && update.total <= 20;
+  const iteration = Number.isInteger(update.iteration) && Number.isInteger(update.max_iterations)
+    ? ` · LLM 검토 ${update.iteration}/${update.max_iterations}회` : "";
+  return `${numbered ? `(${update.step}/${update.total}) ` : ""}${text}${iteration}`;
 }
+function showAgentProgress(run, update) {
+  if (agentRun !== run || run.controller.signal.aborted || run.terminal) return;
+  const phase = update.step ?? update.text;
+  const phaseNames = {1: "요청 준비", 2: "질의·대상 확인", 3: "자료 조회", 4: "관찰 결과 해석", 5: "답변 정리", 6: "답변 표시"};
+  if (phaseNames[update.step] && !run.visitedSteps.includes(update.step)) {
+    run.visitedSteps.push(update.step);
+    run.progressHistory.textContent = "진행 기록: " + run.visitedSteps.map(step => `${step}. ${phaseNames[step]}`).join(" → ");
+  }
+  if (run.progressPhase !== phase) { run.progressPhase = phase; run.phaseStartedAt = performance.now(); }
+  run.elapsedNodes = [];
+  for (const status of [run.status, $("agent-status")]) {
+    const label = document.createElement("span"); label.textContent = agentProgress(update);
+    const elapsed = document.createElement("span"); elapsed.className = "muted agent-elapsed";
+    elapsed.setAttribute("aria-hidden", "true");
+    status.replaceChildren(label, elapsed); run.elapsedNodes.push(elapsed);
+  }
+  tickAgentProgress(run);
+}
+function tickAgentProgress(run) {
+  if (agentRun !== run || run.controller.signal.aborted || run.terminal) return;
+  const now = performance.now();
+  const total = Math.floor((now - run.startedAt) / 1000);
+  const phase = Math.floor((now - run.phaseStartedAt) / 1000);
+  for (const node of run.elapsedNodes || []) node.textContent = ` · 전체 ${total}초 · 현재 단계 ${phase}초 경과`;
+}
+function stopAgentProgress(run) {
+  clearInterval(run.progressTimer); run.progressTimer = null; run.terminal = true;
+}
+
 function renderAgentSources(container, sources) {
   container.replaceChildren();
   if (!sources.length) return;
@@ -900,6 +938,7 @@ function renderAgentSources(container, sources) {
   container.appendChild(details);
 }
 function finishAgentRun(run) {
+  stopAgentProgress(run);
   if (agentRun !== run) return;
   agentRun = null;
   $("agent-send").disabled = false;
@@ -948,17 +987,20 @@ $("agent-form").addEventListener("submit", async event => {
   const body = document.createElement("div"); body.className = "agent-answer md-body";
   const status = document.createElement("p"); status.className = "agent-turn-status"; status.textContent = "분석 요청 처리 중…";
   const sourceBox = document.createElement("div"); sourceBox.className = "agent-sources";
-  exchange.append(userLabel, question, assistantLabel, status, body, sourceBox);
+  const progressHistory = document.createElement("p"); progressHistory.className = "muted agent-progress-history";
+  exchange.append(userLabel, question, assistantLabel, status, progressHistory, body, sourceBox);
   const messages = $("agent-messages"); messages.appendChild(exchange);
   const turns = messages.querySelectorAll(".agent-exchange");
   if (turns.length > 10) turns[0].remove();
   $("agent-empty").hidden = true;
   $("agent-prompt").value = "";
-  const run = { controller: new AbortController(), status, answer: "", sources: [] };
+  const run = { controller: new AbortController(), status, progressHistory, visitedSteps: [], answer: "", sources: [], startedAt: performance.now(), phaseStartedAt: performance.now() };
   agentRun = run;
+  showAgentProgress(run, { step: 1, total: 6, text: "질의를 전송하고 응답을 기다리고 있습니다…" });
+  run.progressTimer = setInterval(() => tickAgentProgress(run), 1000);
   $("agent-send").disabled = true; $("agent-cancel").hidden = false;
   messages.setAttribute("aria-busy", "true");
-  $("agent-status").classList.remove("error"); $("agent-status").textContent = "분석 요청 처리 중…";
+  $("agent-status").classList.remove("error");
   messages.scrollTop = messages.scrollHeight;
   try {
     const response = await fetch("/api/v1/agent", { method: "POST", headers: authHeaders(),
@@ -970,23 +1012,25 @@ $("agent-form").addEventListener("submit", async event => {
       throw new Error(agentError(error.error_code, error.message || "분석 요청을 처리하지 못했습니다."));
     }
     await readAnalysisStream(response, update => {
-      if (agentRun !== run || run.controller.signal.aborted) return;
+      if (agentRun !== run || run.controller.signal.aborted || run.terminal) return;
       if (Array.isArray(update.sources)) {
         run.sources = update.sources; renderAgentSources(sourceBox, run.sources);
         if (run.sources.some(source => source.tool.includes("monitor_"))) refreshMonitor();
       }
-      if (update.type === "status") status.textContent = agentProgress(update.text);
+      if (update.type === "status") showAgentProgress(run, update);
       if (update.type === "delta") { run.answer += update.text || ""; body.innerHTML = mdLite(run.answer); }
       if (update.type === "done") {
+        stopAgentProgress(run);
         const histories = run.sources.filter(s => s.tool === "get_observation_history" || s.tool === "get_event_history");
         const empty = histories.length && histories.every(s => s.count === 0) && !run.sources.some(s => s.tool === "request_visual_analysis" && s.status === "completed");
         status.textContent = update.clarification_required ? "추가 정보 필요" : update.partial ? "일부 결과입니다. 확인하지 못한 범위와 불확실성을 확인하세요." : (empty ? "분석 완료 · 조회된 기록이 없습니다." : "분석 완료");
       }
       if (update.type === "error") {
+        stopAgentProgress(run);
         status.classList.add("error");
         status.textContent = (update.partial === true ? "부분 답변 · " : "분석 실패 · ") + agentError(update.code, update.message);
       }
-      $("agent-status").textContent = status.textContent;
+      if (update.type === "done" || update.type === "error") $("agent-status").textContent = status.textContent;
     }, { handleErrors: true });
   } catch (error) {
     if (agentRun !== run) return;
@@ -1287,8 +1331,8 @@ $("timeline-delete-btn").addEventListener("click", async () => {
     if (historyCleanupRun !== run) return;
     if (!response.ok) throw new Error(plan.detail?.message || "삭제 대상을 확인하지 못했습니다. 창을 닫고 다시 시도하세요.");
     run.plan = plan;
-    const cutoff = new Intl.DateTimeFormat("ko-KR", { timeZone: localTimezone(), dateStyle: "medium", timeStyle: "medium" }).format(new Date(plan.cutoff));
-    $("history-cleanup-preview").textContent = `최근 ${plan.keep_days}일을 보관합니다.\n${cutoff} (${localTimezone()}) 이전의 보고 ${plan.delete_reports.toLocaleString()}건·이벤트 ${plan.delete_events.toLocaleString()}건을 삭제합니다.\n예상 잔여 기록: ${plan.remaining_messages.toLocaleString()}건`;
+    const cutoff = agentTime(plan.cutoff);
+    $("history-cleanup-preview").textContent = `최근 ${plan.keep_days}일을 보관합니다.\n${cutoff} 이전의 보고 ${plan.delete_reports.toLocaleString()}건·이벤트 ${plan.delete_events.toLocaleString()}건을 삭제합니다.\n예상 잔여 기록: ${plan.remaining_messages.toLocaleString()}건`;
     if (!plan.delete_total) $("history-cleanup-preview").textContent += "\n삭제할 이전 기록이 없습니다.";
     $("history-cleanup-confirm").textContent = `${plan.delete_total.toLocaleString()}건 삭제`;
     $("history-cleanup-confirm").disabled = plan.delete_total === 0;

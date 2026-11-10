@@ -193,7 +193,7 @@
     $("timeline-delete-btn").click();
     await wait(() => !$("history-cleanup-confirm").disabled);
     check("history preview before destructive request", $("history-cleanup-dialog").open && !$("delete-dialog").open && !__mock.cleanupPosts?.length);
-    check("history preview shows fixed date and type counts", $("history-cleanup-preview").textContent.includes(localTimezone()) && historyCleanupRun.plan.delete_reports === 1 && historyCleanupRun.plan.delete_events === 1);
+    check("history preview shows fixed date and type counts", $("history-cleanup-preview").textContent.includes(agentTime(historyCleanupRun.plan.cutoff)) && historyCleanupRun.plan.delete_reports === 1 && historyCleanupRun.plan.delete_events === 1);
     $("history-cleanup-cancel").click(); await frame();
     check("history preview cancel preserves records", !$("history-cleanup-dialog").open && __mock.reports.length === 25 && !__mock.cleanupPosts?.length);
     $("history-keep-days").value = "custom"; $("history-keep-days").dispatchEvent(new Event("change"));

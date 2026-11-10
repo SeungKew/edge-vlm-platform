@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 
 def format_local_time(value: object, timezone_name: str = 'Asia/Seoul') -> str:
-    """Render an aware instant with its local offset; do not infer missing zones."""
+    """Render an aware instant as a local clock without a zone suffix."""
     if not isinstance(value, str):
         return '미확인'
     try:
@@ -15,7 +15,7 @@ def format_local_time(value: object, timezone_name: str = 'Asia/Seoul') -> str:
         if parsed.utcoffset() is None:
             return '미확인'
         local = parsed.astimezone(ZoneInfo(timezone_name))
-        return local.strftime('%Y-%m-%d %H:%M:%S %z') + f' ({timezone_name})'
+        return local.strftime('%Y-%m-%d %H:%M:%S')
     except (ValueError, OverflowError):
         return '미확인'
 
@@ -23,8 +23,12 @@ def format_local_time(value: object, timezone_name: str = 'Asia/Seoul') -> str:
 def localize_iso_text(text: str, timezone_name: str = 'Asia/Seoul') -> str:
     """Localize explicit ISO instants in display text, leaving ambiguous prose alone."""
     def replace(match: re.Match[str]) -> str:
-        value = format_local_time(match.group(), timezone_name)
+        stamp = match['date'] + 'T' + match['clock'] + match['offset']
+        value = format_local_time(stamp, timezone_name)
         return match.group() if value == '미확인' else value
 
-    return re.sub(r'(?<![\w])\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?'
-                  r'(?:Z|[+-]\d{2}:?\d{2})(?![\w:+-])', replace, text, flags=re.ASCII)
+    return re.sub(r'(?<![\w])(?P<date>\d{4}-\d{2}-\d{2})[T ]'
+                  r'(?P<clock>\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)[ \t]*'
+                  r'(?P<offset>Z|[+-]\d{2}:?\d{2})'
+                  r'(?:[ \t]*\((?:UTC|GMT|[A-Za-z_+-]+(?:/[A-Za-z0-9_+.-]+)+)\))?'
+                  r'(?![\w:+-])', replace, text, flags=re.ASCII)

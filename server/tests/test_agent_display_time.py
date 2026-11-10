@@ -25,7 +25,7 @@ def test_live_and_partial_capture_times_are_local(zone: str, expected: str) -> N
     partial = agent._partial_answer([('request_visual_analysis', {**source, 'answer': '합성 자료'})],
                                     [source], '합성 중단', timezone_name=zone)
     for text in (answer, partial):
-        assert expected in text and zone in text
+        assert expected in text and zone not in text
         assert 'T00:30:00Z' not in text
     assert source == original
 
@@ -46,16 +46,16 @@ async def test_api_uses_request_timezone_and_keeps_source_timestamps(authorizati
     events = await collect(agent.AgentService(asyncio.Lock(), queries).events(store, request, authorization))
     assert events[-1]['type'] == 'done'
     capture = events[-1]['sources'][0]['capture_timestamp']
-    assert capture and 'America/New_York' in ''.join(e.get('text', '') for e in events)
+    assert capture and agent._display_time(capture, 'America/New_York') in ''.join(e.get('text', '') for e in events)
     assert capture not in ''.join(e.get('text', '') for e in events)
     store.conn.close()
 
 
 @pytest.mark.parametrize('stamp,expected', [
-    ('2026-11-01T05:30:00Z', '2026-11-01 01:30:00 -0400'),
-    ('2026-11-01T06:30:00Z', '2026-11-01 01:30:00 -0500'),
+    ('2026-11-01T05:30:00Z', '2026-11-01 01:30:00'),
+    ('2026-11-01T06:30:00Z', '2026-11-01 01:30:00'),
 ])
-def test_display_time_preserves_dst_offset(stamp: str, expected: str) -> None:
+def test_display_time_converts_dst_without_zone_label(stamp: str, expected: str) -> None:
     from server.app.display_time import format_local_time
     assert expected in format_local_time(stamp, 'America/New_York')
 
@@ -64,7 +64,7 @@ def test_embedded_iso_display_does_not_guess_naive_or_invalid_dates() -> None:
     from server.app.display_time import localize_iso_text
     text = '촬영 2026-11-09T03:00:00Z · 미지정 2026-11-09T03:00:00 · 오류 2026-02-30T03:00:00Z'
     rendered = localize_iso_text(text, 'Asia/Seoul')
-    assert '촬영 2026-11-09 12:00:00 +0900 (Asia/Seoul)' in rendered
+    assert '촬영 2026-11-09 12:00:00' in rendered
     assert '미지정 2026-11-09T03:00:00' in rendered
     assert '오류 2026-02-30T03:00:00Z' in rendered
     assert '12:00:00' in localize_iso_text('촬영2026-11-09T03:00:00Z입니다', 'Asia/Seoul')
@@ -95,7 +95,7 @@ def test_monitor_receipts_render_local_time_without_mutating_results(zone: str, 
         tools.results.append(('list_monitor_alerts', result))
     before = copy.deepcopy(result)
     text = tools.answer('')
-    assert expected in text and zone in text and stamp not in text
+    assert expected in text and zone not in text and stamp not in text
     assert result == before
     if kind == 'write':
         assert expected in agent._answer_core('', [{'tool': 'create_monitor_job', **row}], timezone_name=zone)
@@ -112,6 +112,14 @@ async def test_direct_registration_uses_request_zone_for_expiry(authorization: s
     assert events[-1]['type'] == 'done'
     stamp = events[-1]['sources'][0]['expires_at']
     text = ''.join(e.get('text', '') for e in events)
-    assert 'America/New_York' in text and stamp not in text
+    assert agent._display_time(stamp, 'America/New_York') in text and 'America/New_York' not in text and stamp not in text
     assert store.conn.execute('SELECT expires_at FROM monitor_jobs').fetchone()[0] == stamp
     store.conn.close()
+
+
+@pytest.mark.parametrize('zone,expected', [('Asia/Seoul', '2026-11-10 16:29:24'),
+                                         ('America/New_York', '2026-11-10 02:29:24')])
+def test_local_clock_display_omits_offset_and_zone(zone: str, expected: str) -> None:
+    from server.app.display_time import format_local_time, localize_iso_text
+    assert format_local_time('2026-11-10T07:29:24Z', zone) == expected
+    assert localize_iso_text('촬영 2026-11-10 16:29:24 +0900 (Asia/Seoul)', zone) == '촬영 ' + expected

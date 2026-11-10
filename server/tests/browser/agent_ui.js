@@ -156,14 +156,26 @@ window.fetch = async (url, options = {}) => {
     $("agent-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     check("중복 요청 방지", __mock.agents.length === 1 && $("agent-send").disabled);
     check("대화 시작 시 안내 이미지 숨김", $("agent-empty").hidden);
-    emit(first, { type: "status", text: "기록과 장치 정보를 조회하고 있습니다…" });
-    await wait(() => $("agent-status").textContent.includes("기록 조회"));
-    check("진행 상태 표시", last().textContent.includes("기록 조회"));
+    const firstRun = agentRun;
+    check("전송 직후 첫 단계 표시", $("agent-status").textContent.includes("(1/6)") && firstRun.progressHistory.textContent.includes("1. 요청 준비"));
+    emit(first, { type: "status", step: 3, total: 6, text: "phone001 · 기록 조회 완료 · 2건" });
+    await wait(() => $("agent-status").textContent.includes("2건"));
+    check("실제로 진입한 이전 단계 보존", firstRun.progressHistory.textContent.includes("1. 요청 준비") && firstRun.progressHistory.textContent.includes("3. 자료 조회") && !firstRun.progressHistory.textContent.includes("2. 질의"));
+    check("단계 및 구체적인 진행 상태 표시", last().textContent.includes("(3/6)") && last().textContent.includes("phone001 · 기록 조회 완료 · 2건"));
+    firstRun.startedAt -= 3500; firstRun.phaseStartedAt -= 2500; tickAgentProgress(firstRun);
+    check("실측 전체 및 단계 경과 표시", $("agent-status").textContent.includes("전체 3초") && $("agent-status").textContent.includes("현재 단계 2초"));
+    check("경과초의 반복 음성 안내 방지", $("agent-status").querySelector(".agent-elapsed")?.getAttribute("aria-hidden") === "true");
+    emit(first, {type: "status", step: 4, total: 6, text: "LLM 해석 중 <img src=x onerror=alert(1)>", iteration: 2, max_iterations: 6});
+    await wait(() => $("agent-status").textContent.includes("LLM 검토 2/6회"));
+    check("모델 검토 회차와 HTML 안전 표시", $("agent-status").textContent.includes("(4/6)") && !$("agent-status").querySelector("img"));
     emit(first, { type: "meta", sources: [source] });
     await complete(first, "한글 답변 **변화** <img src=x onerror=alert(1)> 안전을 보장하지 않습니다.", [source]);
     check("질문과 답변 HTML 실행 방지", !last().querySelector("img") && last().querySelector("strong").textContent === "변화");
+    const completedStatus = $("agent-status").textContent; tickAgentProgress(firstRun);
+    check("완료 후에도 실제 진행 기록 유지", firstRun.progressHistory.textContent.includes("1. 요청 준비") && firstRun.progressHistory.textContent.includes("4. 관찰 결과 해석"));
+    check("완료 후 진행 타이머 정리", firstRun.progressTimer === null && $("agent-status").textContent === completedStatus && !$("agent-status").querySelector(".agent-elapsed"));
     check("UTF-8 분할 및 마크다운", last().querySelector(".agent-answer").textContent.includes("한글 답변"));
-    check("출처 장치와 로컬 기간", last().querySelector(".agent-sources").textContent.includes("phone001") && last().querySelector(".agent-sources").textContent.includes(localTimezone()) && last().textContent.includes("2026"));
+    check("출처 장치와 로컬 기간", last().querySelector(".agent-sources").textContent.includes("phone001") && !last().querySelector(".agent-sources").textContent.includes(localTimezone()) && last().textContent.includes("2026"));
     const denseSource = { ...source, count: 200, observations: Array.from({length: 200}, (_, i) => ({
       id: i + 1, received_at: "2026-10-29T15:30:00+09:00", device_timestamp: null,
       capture_timestamp: i ? "2026-10-29T15:29:00+09:00" : null })) };
@@ -173,8 +185,9 @@ window.fetch = async (url, options = {}) => {
     const auditRow = { device_id: "synthetic-time", type: "report", message_id: "display-time", received_at: auditStamp,
       device_timestamp: auditStamp, payload: { text: `관찰 ${auditStamp}`, capture_timestamp: auditStamp, nested: [{at: auditStamp}] } };
     const auditOriginal = JSON.stringify(auditRow);
-    check("시간대 변경에도 UTC 원문을 그대로 표시하지 않음", agentTime(auditStamp).includes(localTimezone()) && !agentTime(auditStamp).includes("T03:00:00Z"));
-    if (localTimezone() === "America/New_York") check("DST 반복 시각의 오프셋 구별", agentTime("2026-11-01T05:30:00Z") !== agentTime("2026-11-01T06:30:00Z"));
+    check("시간대 변경에도 UTC 원문을 그대로 표시하지 않음", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(agentTime(auditStamp)) && !agentTime(auditStamp).includes("T03:00:00Z"));
+    if (localTimezone() === "America/New_York") check("DST 로컬 변환 유지 및 접미사 생략", agentTime("2026-11-01T05:30:00Z") === "2026-11-01 01:30:00" && agentTime("2026-11-01T06:30:00Z") === "2026-11-01 01:30:00");
+    check("기존 접미사 본문도 로컬 변환 후 간소화", localTimeText("촬영 2026-11-10 16:29:24 +0900 (Asia/Seoul)") === "촬영 " + agentTime("2026-11-10T07:29:24Z"));
     check("초를 생략한 ISO 시각도 변환", agentTime("2026-11-09T03:00Z") === agentTime(auditStamp) && !localTimeText("2026-11-09T03:00Z").includes("T03:00Z"));
     check("한글 조사에 붙은 본문 시각도 변환", localTimeText(`촬영${auditStamp}입니다`).includes(agentTime(auditStamp)));
     const timeRow = makeRow(auditRow);
@@ -182,7 +195,7 @@ window.fetch = async (url, options = {}) => {
     openDetail(auditRow);
     check("보고 상세 수신·단말 시각 로컬 변환", $("detail-meta").textContent.includes(agentTime(auditStamp)) && !$("detail-meta").textContent.includes(auditStamp));
     check("본문 ISO 시각 로컬 변환", $("detail-body").querySelector(".md-body").textContent.includes(agentTime(auditStamp)));
-    check("JSON 표시 복사본만 로컬 변환", !$("detail-payload").textContent.includes(auditStamp) && $("detail-payload").textContent.includes(localTimezone()) && JSON.stringify(auditRow) === auditOriginal);
+    check("JSON 표시 복사본만 로컬 변환", !$("detail-payload").textContent.includes(auditStamp) && $("detail-payload").textContent.includes(agentTime(auditStamp)) && JSON.stringify(auditRow) === auditOriginal);
     $("detail-dialog").close();
     openDeviceDetail({device_id: "synthetic-time", connection_state: "offline", last_seen_at: auditStamp, status: {received_at: auditStamp}});
     const stateFields = [...$("detail-body").querySelectorAll("dd")].map(node => node.textContent);
@@ -211,6 +224,10 @@ window.fetch = async (url, options = {}) => {
     check("대화 참조 유지·요청 키 분리", second.body.conversation_id === first.body.conversation_id && second.body.turn_id !== first.body.turn_id);
     emit(second, { type: "status", text: "스마트폰에 현재 현장 분석을 요청하고 있습니다…" });
     await wait(() => $("agent-status").textContent.includes("스마트폰"));
+    check("구버전 서버 status 원문도 보존", $("agent-status").textContent.includes("스마트폰에 현재 현장 분석을 요청하고 있습니다"));
+    emit(second, {type: "status", step: 3, total: 6, text: "phone001 분석 완료 · 1/2대 응답 · 성공 1대, 실패 0대"});
+    await wait(() => $("agent-status").textContent.includes("1/2대 응답"));
+    check("장치별 응답 수 보존", last().textContent.includes("phone001 분석 완료") && last().textContent.includes("1/2대 응답"));
     const live = { tool: "request_visual_analysis", device_id: "phone001", status: "completed", capture_timestamp: "2026-10-30T12:00:00+09:00", received_at: "2026-10-30T03:00:01Z", same_capture_as: "older" };
     await complete(second, "현재 프레임에 사람이 보입니다. 관찰 공백이 있을 수 있습니다.", [live]);
     check("대화 누적", document.querySelectorAll(".agent-exchange").length === 2);
@@ -268,7 +285,8 @@ window.fetch = async (url, options = {}) => {
     await send("설정 오류"); await wait(() => !$("agent-send").disabled);
     check("HTTP 오류 안내", last().textContent.includes("설정"));
     __mock.mode = "stream";
-    const stopped = await send("중지할 요청"); $("agent-cancel").click();
+    const stopped = await send("중지할 요청"); const stoppedRun = agentRun; $("agent-cancel").click();
+    check("중지 시 진행 타이머 정리", stoppedRun.progressTimer === null);
     check("중지 즉시 재질의 가능", stopped.options.signal.aborted && !$("agent-send").disabled && last().textContent.includes("중지"));
     const replacement = await send("중지 후 새 질문");
     emit(stopped, { type: "error", code: "INTERNAL_ERROR", message: "OLD ERROR" }); stopped.controller.close();

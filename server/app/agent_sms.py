@@ -5,6 +5,7 @@ import re
 
 from pydantic import Field, field_validator
 
+from .device_aliases import has_device_reference
 from . import config, protocol
 from .agent_monitor import devices_in_prompt
 from .agent_tools import ToolError, ToolModel, _authorize
@@ -78,7 +79,7 @@ class SmsTools:
             if len(explicit) == 1:
                 return next(iter(explicit))
             raise ToolError("SMS_CLARIFY", "발송할 스마트폰을 하나로 지정해 주세요.")
-        if re.search(r"(?i)phone[0-9]+|[0-9]+번\s*(?:현장|장치|기기|스마트폰)", self.prompt):
+        if has_device_reference(instruction_text(self.prompt)):
             raise ToolError("SMS_CLARIFY", "지정한 발송 장치를 등록 목록에서 확인할 수 없습니다.")
         if self.service is None:
             raise ToolError("TOOL_UNAVAILABLE", "SMS 서비스를 사용할 수 없습니다.")

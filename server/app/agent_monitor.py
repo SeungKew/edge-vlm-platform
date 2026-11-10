@@ -14,6 +14,7 @@ from pydantic import Field, ValidationError
 from .analysis import AnalysisRequest
 from . import config
 from .agent_tools import AgentTools, ToolError, ToolModel
+from .device_aliases import numbered_devices, is_numbered_alias, has_device_reference
 from .db import Database
 from .display_time import format_local_time, localize_iso_text
 from .monitor_jobs import MonitorCreate, MonitorService, relative_seconds, utcnow
@@ -54,7 +55,7 @@ class ListAlertsArgs(ToolModel):
 
 
 MONITOR_TOOL_SCHEMAS = {
-    "create_monitor_job": (CreateJobArgs, "감시를 실제 등록합니다. 감시 기간을 생략하면 서버 기본값(기본24시간)을 사용하며 명시한 기간/종료가 우선합니다. 장치 생략 시 서버가 확인한 현재 연결 장치 각각에 등록하며 서버의 device_id 지정을 따르세요. 조건부 문자 지시가 있으면 sms_action에 발송 device_id/to/text를 반드시 함께 저장하세요. text는 인용 시 그대로, 비인용 시 사용자 뜻을 보존해 작성하고 본문 생략 시 장치·감시 조건 기반 알림 문장으로 작성하세요. 설정 없이 감시만 등록하지 마세요. 모호하면 먼저 질문하세요. 기본 event_driven, 'N초/분마다'가 명시된 경우만 periodic_query입니다. periodic_query는 query_prompt에 사용자가 원하는 관찰 질문을 작성하세요. 무엇이 있는지 묻는 요청을 감지됨 같은 단정문으로 바꾸지 마세요. condition_text는 서버 알림 판단용이며 별도로 유지합니다. query_prompt에는 SMS 번호/본문이나 예약·발송 지시를 넣지 마세요. owner_id/중복 키는 서버가 정합니다."),
+    "create_monitor_job": (CreateJobArgs, "감시를 실제 등록합니다. 감시 기간을 생략하면 서버 기본값(기본24시간)을 사용하며 명시한 기간/종료가 우선합니다. 장치 생략 시 서버가 확인한 현재 연결 장치 각각에 등록하며 서버의 device_id 지정을 따르세요. 조건부 문자 지시가 있으면 sms_action에 발송 device_id/to/text를 반드시 함께 저장하세요. text는 인용 시 그대로, 비인용 시 사용자 뜻을 보존해 작성하고 본문 생략 시 장치·감시 조건 기반 알림 문장으로 작성하세요. 설정 없이 감시만 등록하지 마세요. 모호하면 먼저 질문하세요. 기본 event_driven, N초/분마다·주기·간격이 명시된 경우만 periodic_query입니다. periodic_query는 query_prompt에 사용자가 원하는 관찰 질문을 작성하세요. 무엇이 있는지 묻는 요청을 감지됨 같은 단정문으로 바꾸지 마세요. condition_text는 서버 알림 판단용이며 별도로 유지합니다. query_prompt에는 SMS 번호/본문이나 예약·발송 지시를 넣지 마세요. owner_id/중복 키는 서버가 정합니다."),
     "list_monitor_jobs": (ListJobsArgs, "현재 관리자의 실제 감시 목록을 조회합니다. 여러 대상이면 임의 변경하지 말고 질문하세요. 실행 중은 status=active입니다."),
     "get_monitor_job": (JobTargetArgs, "현재 관리자의 감시 상세입니다. job_id가 없으면 이 대화의 확인된 최근 감시만 참조합니다."),
     "pause_monitor_job": (JobTargetArgs, "사용자가 지시한 단일 감시를 일시정지합니다. 모호한 대상은 질문하고 다수 변경은 확인을 받으세요."),
@@ -117,9 +118,7 @@ def devices_in_prompt(prompt: str, devices: list[dict]) -> set[str]:
         name = re.sub(r"\s+", "", device.get("name") or "")
         if name and name in compact:
             found.add(did)
-    for number in re.findall(r"(?<!\d)([1-9][0-9]{0,3})번\s*(?:현장|장치|기기|스마트폰|폰)", prompt):
-        candidates = [d["device_id"] for d in devices if re.fullmatch("phone0*" + number, d["device_id"])]
-        found.update(candidates)
+    found.update(numbered_devices(prompt, devices))
     return found
 
 
@@ -150,6 +149,32 @@ def _explicit_alert(prompt: str, condition_pattern: str) -> tuple[int, str | Non
     return seconds, number, target.strip() if target is not None else None
 
 
+
+def explicit_periodic_alert(prompt: str) -> tuple[dict, str | None] | None:
+    """Preserve a complete single-condition request with an explicit numeric schedule."""
+    amount = r'[1-9][0-9]*\s*(?:시간|분|초)'
+    duration = amount + r'\s*(?:동안|간)'
+    interval = amount + r'\s*(?:마다|간격(?:으로)?|주기(?:로)?)'
+    match = re.fullmatch(
+        r'\s*(?:(?P<target>[^.!?\n]+?)에서\s*)??(?:앞으로\s*)?'
+        + r'(?P<schedule>(?:' + duration + r'\s*' + interval + r'|' + interval + r'\s*' + duration + r'))\s*'
+        + r'(?P<condition>[가-힣A-Za-z0-9 _(),-]{1,1500}면)\s*알려\s*(?:줘|주세요)\s*[.!?]?\s*', prompt)
+    if match is None:
+        return None
+    condition = match['condition'].strip()
+    if re.search(r'그리고|또는|거나|그런\s*다음|한\s*뒤|예시|설명|알려|보내|전송|발송|등록|삭제|취소|중지|동안|주기|간격|마다', condition):
+        return None
+    seconds = explicit_period(match['schedule'])
+    periods = re.findall(r'([1-9][0-9]*)\s*(시간|분|초)\s*(?:마다|간격|주기)', match['schedule'])
+    if seconds is None or len(periods) != 1:
+        return None
+    value, unit = periods[0]
+    return ({'mode': 'periodic_query', 'duration_seconds': seconds,
+             'interval_seconds': int(value) * {'시간': 3600, '분': 60, '초': 1}[unit],
+             'condition_text': condition,
+             'query_prompt': '현재 화면을 설명하고 다음 조건의 충족 여부를 관찰한 사실로 알려 주세요: ' + condition},
+            match['target'].strip() if match['target'] else None)
+
 def apply_duration_default(values: dict, duration_seconds: int | None) -> dict:
     """The original user's omitted period is server policy, not a model choice."""
     prepared = dict(values)
@@ -162,7 +187,7 @@ def apply_duration_default(values: dict, duration_seconds: int | None) -> dict:
 
 def explicit_period(prompt: str) -> int | None:
     values = []
-    pattern = r"앞으로\s*([1-9][0-9]*)\s*(시간|분|초)(?!\s*(?:마다|간격))|(?<![-\d.])([1-9][0-9]*)\s*(시간|분|초)\s*동안"
+    pattern = r"앞으로\s*([1-9][0-9]*)\s*(시간|분|초)(?!\s*(?:마다|간격|주기))|(?<![-\d.])([1-9][0-9]*)\s*(시간|분|초)\s*동안"
     for match in re.finditer(pattern, prompt):
         amount, unit = (match[1], match[2]) if match[1] else (match[3], match[4])
         values.append(int(amount) * {"시간": 3600, "분": 60, "초": 1}[unit])
@@ -346,7 +371,7 @@ class MonitorTools:
             compact = re.sub(r'\s+', '', target)
             labels = {re.sub(r'\s+', '', value) for row in inventory
                       for value in (row['device_id'], row.get('name') or '') if value}
-            alias = re.fullmatch(r'[1-9][0-9]{0,3}번(?:현장|장치|기기|스마트폰|폰)', compact)
+            alias = is_numbered_alias(target)
             found = devices_in_prompt(target, inventory) if compact in labels or alias else set()
             if len(found) != 1 or self._devices() != found:
                 raise ToolError('MONITOR_CLARIFY', '감시 대상을 등록 목록에서 하나로 확인할 수 없습니다. 장치 ID나 고유 이름을 확인해 주세요.')
@@ -363,7 +388,7 @@ class MonitorTools:
             command = re.sub(r"(?:발송|발신)\s*장치(?:는|로|를)?\s*[:=]?\s*[A-Za-z0-9_-]{1,64}", "", command)
         inventory = self.inventory.get_devices(authorization=self.authorization)["devices"]
         found = devices_in_prompt(command, inventory)
-        if not found and re.search(r"현장|장치|\bphone[0-9]+\b", command) and not re.search(r"(?:모든|전체|전부|모두)\s*(?:현장|장치)", command):
+        if not found and (has_device_reference(command) or re.search(r"현장|장치", command)) and not re.search(r"(?:모든|전체|전부|모두)\s*(?:현장|장치)", command):
             raise ToolError("MONITOR_CLARIFY", "등록된 대상 장치를 확인할 수 없습니다. 장치 ID와 기간을 구체적으로 알려 주세요.")
         if not found and self.kind == 'create':
             self.default_creation_targets = tuple(sorted(row['device_id'] for row in inventory
@@ -401,7 +426,7 @@ class MonitorTools:
         if request.starts_at is not None:
             raise ToolError("MONITOR_CLARIFY", "Agent 등록은 지금부터 감시합니다. 미래 시작은 관리 API에서 명시해 주세요.")
         intervals = [int(amount) * {"시간": 3600, "분": 60, "초": 1}[unit]
-                     for amount, unit in re.findall(r"(?<![-\d.])([1-9][0-9]*)\s*(시간|분|초)\s*(?:마다|간격)", self.command)]
+                     for amount, unit in re.findall(r"(?<![-\d.])([1-9][0-9]*)\s*(시간|분|초)\s*(?:마다|간격|주기)", self.command)]
         interval = (self.meaning.interval_seconds if self.meaning else
                     intervals[0] if intervals and len(set(intervals)) == 1 else None)
         if self.meaning is None and intervals and interval is None:

@@ -1,5 +1,77 @@
 # 진행 기록
 
+## 2026-11-10 — 로컬 시각 표시에서 +0900/IANA 접미사 제거
+
+- 사용자 요청에 따라 `2026-11-10 16:29:24 +0900 (Asia/Seoul)`을 `2026-11-10 16:29:24`로 표시한다(E-13/34, WEB-001/002/003). 결정/영향 시험을 먼저 기록했다. 로컬 변환과 API/DB/WS 원본 ISO, timezone 요청, 조회/삭제경계·동일촬영 비교는 그대로다. DST의 표시 오프셋 구별 정책은 이 사용자 지시로 대체한다.
+- server/app/display_time.py 공통 formatter가 현지 날짜·초만 출력한다. 본문 ISO 및 기존 공백offset+IANA 형식은 숫자offset을 보존해 요청 로컬로 먼저 변환한 뒤 접미사를 생략한다. naive/invalid를 추측 변환하지 않는다. 웹 agentTime은 browser IANA의 formatToParts로 같은 표시 형식을 만들고 localTimeText/JSON 표시복사본·조회근거/감시/상세·본문·정리미리보기/보조분석기간도 접미사를 생략한다. 원본 구조는 수정하지 않는다. 모델 프롬프트/Agent 문서 갱신, JS캐시20261110-local-clock1 적용.
+- TDD: 신규 서울/뉴욕2건은 수정 전 **2 failed**로 형식/기존접미사본문을 재현했다(`/tmp/edge-vlm-clock-label-before.log`). 기존 DST/로컬답변/등록만료·API원본/부분답변 검증은 접미사 비표시의 사용자 정책에 맞춰 기대값을 바꾸되 변환/원본불변 검증을 보존했다. `.venv/bin/python -m pytest server/tests/test_agent_display_time.py server/tests/test_agent.py server/tests/test_agent_multistep.py server/tests/test_agent_monitor.py -q --tb=short` → **143 passed, 1 warning (1.72s)**. 로그 `/tmp/edge-vlm-clock-label-focused.log`.
+- Chromium Agent `--timezone Asia/Seoul` →1280/390 각각95 passed, `--timezone America/New_York` →각각96 passed(DST 포함), failures=[]. 대시보드 `--dashboard --timezone Asia/Seoul` →1366/1920 각80·1024 76·768/390 각77 passed, failures=[]. 출처/본문/상세/JSON복사본·원본비변경/정리시각·기존접미사본문·naive/invalid를 검증했다. 로그 `/tmp/edge-vlm-clock-label-ui-seoul.log`, `/tmp/edge-vlm-clock-label-ui-new-york.log`, `/tmp/edge-vlm-clock-label-dashboard.log`. node --check web/app.js 및 browser agent_ui.js/dashboard_ui.js, git diff --check 통과.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1199 passed, 6 failed, 1 warning (44.62s)**. 로그 `/tmp/edge-vlm-clock-label-full.log`. 남은6건은 기존 LLM설정경계2/runtime기대값2/SMS한도2의 운영설정/시험기대 불일치로 앞선 회귀와 같으며 변경/skip하지 않았다. 기존 Starlette/httpx 경고1건. 적용은 서버 재시작·웹 새로고침. 실제 로컬 모델/운영/단말/Android/카메라/M5 인수는 NOT RUN. 기존 작업/운영설정/이미지 보존, 커밋/푸시 미실행.
+
+## 2026-11-10 — 3시간/5분 주기 조건 알림 등록 실패 보완
+
+- 사용자가 `3시간 동안 5분 주기로 복도에 물체가 보이면 알려줘`의 로컬모델 인자형식 실패를 신고했다. 이는 JSON 복구값이 CreateJobArgs 검증을 통과하지 못한 경로다. 실제 모델의 누락/형식 필드는 확보하지 않아 단정하지 않았다. 별도로 숫자주기 원문 검증이 마다/간격만 허용하고 주기를 누락한 결함을 확인했고, 앞으로5분주기가 감시기간으로 잡히지 않도록 explicit_period 제외조건에도 주기를 포함했다. E-19/26/27 결정/영향 시험을 코드 수정 전에 기록했다.
+- explicit_periodic_alert는 전체 문장이 명시 숫자기간+숫자주기+단일조건면+알려줘일 때 원문조건을 보존하고 periodic_query/기간/간격/query_prompt를 서버에서 구성한다. 기간·주기 앞뒤와 마다/간격/주기 표기를 지원하며 선택적 기간앞 명시대상은 기존 등록 ID/별칭 유일성을 검증한다. 장치 생략은 연결전체다. 기존 MonitorService/인가/기간·간격정책/장치별키·부분성공을 재사용하며 native/일반복구 경로를 삭제하지 않았다. 등록즉시촬영/문자 없음.
+- 원문 조건은 면까지 그대로 저장하고 현재 화면과 해당 조건을 관찰한 사실로 설명하도록 query_prompt를 구성한다. 부정명령/인용/설명/추가행위·복합조건/여러기간·주기·SMS번호는 한정직접형식에서 제외한다. 조건내 부정 의미는 보존한다. 복잡한 임의 자연어 전체가 모델없이 처리된다고 주장하지 않는다.
+- TDD `.venv/bin/python -m pytest server/tests/test_periodic_monitor_direct.py -q --tb=short` → 수정 전 **10 failed (0.30s)**. 초기 신규10건은 사용자원문/순서·단위표현×1/2대/모델503·실제기간10800/간격300/질문보존·주기raw검증/명시대상·반복/동일turn 키를 검증했다. 로그 `/tmp/edge-vlm-periodic-direct-before.log`.
+- 집중 `.venv/bin/python -m pytest server/tests/test_periodic_monitor_direct.py server/tests/test_agent_monitor.py server/tests/test_agent_language.py server/tests/test_person_monitor_direct.py server/tests/test_person_monitor_targets.py server/tests/test_monitor_creation_recovery.py server/tests/test_monitor_jobs.py -q --tb=short` → **247 passed, 1 warning (5.08s)**. 로그 `/tmp/edge-vlm-periodic-direct-focused.log`. 이후 부정/인용/추가행위 등9건·정책한도3건·앞으로주기우선2건을 추가하여 최종 신규24건이다.
+- 중간 전체 `/tmp/edge-vlm-periodic-direct-full.log`는 앞으로주기 오인 보완 후 중단했고 완주결과로 간주하지 않는다. 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1197 passed, 6 failed, 1 warning (46.08s)**. 로그 `/tmp/edge-vlm-periodic-direct-final.log`. 신규24건 모두 통과했으며 남은6건은 기존 LLM설정경계2/runtime기대값2/SMS한도2의 운영설정/시험기대 불일치다. 기존 Starlette/httpx 경고1건. 기존 시험 삭제/skip 없음. git diff --check 검토, docs/agent.md·TASKS 갱신. UI변경 없어 브라우저 NOT RUN. 실제 모델/운영DB 등록/스케줄·Android/VLM/SMS/M5 인수는 NOT RUN이다. 서버 재시작 후 원문을 다시 요청해야 실제 운영등록된다. 기존 작업/운영설정/이미지 보존, 커밋/푸시 미실행.
+
+## 2026-11-10 — 검토 회차를 LLM 검토로 표시
+
+- 사용자의 명확화 요청으로 web/app.js의 회차 라벨을 LLM 검토 n/N회로 변경했다(WEB-003). 처리단계와 호출회차의 동작/한도는 동일하며 서버 변경 없음. docs/agent.md와 기존 브라우저 기대값, app.js 캐시20261110-agent-progress3 갱신.
+- node --check web/app.js 및 server/tests/browser/agent_ui.js, git diff --check 통과. Chromium `.venv/bin/python server/tests/agent_ui_browser.py --timezone Asia/Seoul` →1280/390 각94 passed, failures=[]; 로그 `/tmp/edge-vlm-llm-review-label-ui.log`. pytest 재실행/운영 검증 NOT RUN(표시문구만 변경). 웹 새로고침 필요. 기존 미커밋 작업 보존.
+
+## 2026-11-10 — 처음부터4/6으로 보이는 진행 단계 오분류 수정
+
+- 사용자가 첫 상태가4/6 LLM해석으로 오래 표시된다고 신고했다. native 모델의 최초 계획 호출까지4단계로 고정했던 분류가 원인이며,1/2단계가 빠르게 지나가 최신상태만 남는 UI도 함께 보완했다. 수정 전에 E-09/11/27 결정/영향 시험을 기록했다.
+- 조회 전의 질의 해석/조회 계획 및 장치 목록만 조회한 뒤 모델 호출은2단계다. 관찰·이벤트·실시간 결과를 얻은 뒤의 해석만4단계로 구분한다. 실제 검토회차는 유지했다. 웹은 전송 즉시1단계부터 실제 진입한 단계명을 별도 진행 기록으로 남겨 완료 후에도 확인할 수 있다. 기록은 방문사실이며 완료율/남은시간/누락단계의 완료를 꾸미지 않는다. 인위지연/추가LLM호출/서버·단말촬영 동작변경 없음. JS캐시20261110-agent-progress2 갱신.
+- TDD: `test_agent_progress` 수정 전 **2 failed, 1 passed (0.26s)**로 첫모델4단계·목록만조회후4단계를 재현했다. 로그 `/tmp/edge-vlm-agent-phase-before.log`. 기존 native 진행시험에 첫2/둘째4를 추가하고 새 목록→실시간 경로에2/2/4 및 실제1/2/3회차를 검사한다. 새 합성시험의 두 tool_call ID 중복을 고친 뒤 최종 집중 `.venv/bin/python -m pytest server/tests/test_agent_progress.py server/tests/test_agent_all_current.py server/tests/test_agent.py server/tests/test_agent_multistep.py server/tests/test_agent_repeat.py -q --tb=short` → **107 passed, 1 warning (1.96s)**. 로그 `/tmp/edge-vlm-agent-phase-focused.log`. 중간 전체 `/tmp/edge-vlm-agent-phase-full.log`는 합성fixture ID 수정 후 중단했으며 완주 결과로 간주하지 않는다. 기존 시험 삭제/skip 없음.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py --timezone Asia/Seoul` → **1280/390 각각94 passed, failures=[]**. 전송즉시1/6, 빠른단계 기록·실제들어가지않은단계 비생성, 종료뒤기록유지와 기존 상세상태/실측시간·중지/늦은상태/XSS를 검증했다. 로그 `/tmp/edge-vlm-agent-phase-ui.log`. node --check web/app.js 및 server/tests/browser/agent_ui.js, git diff --check 통과.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1173 passed, 6 failed, 1 warning (44.61s)**. 로그 `/tmp/edge-vlm-agent-phase-final.log`. 남은6건은 이전과 같은 LLM설정경계2/runtime기대값2/SMS한도2의 운영설정/시험기대 불일치이며 설정을 변경하거나 시험을 skip하지 않았다. 기존 Starlette/httpx 경고1건. 실제 로컬모델/운영/실기기 인수는 NOT RUN. 적용은 서버 재시작·웹 새로고침 필요. 이전 작업/운영설정/이미지 보존, 커밋/푸시 미실행.
+
+## 2026-11-10 — 사용자에게 질의 처리 단계·응답수·실측 경과시간 표시
+
+- 사용자가 `(4/6) LLM 해석중`처럼 구체적인 진행을 요청했다(E-09/11/27, WEB-003). 기존 agentProgress는 서버 상태를 스마트폰에질의중/결과정리중 같은 단문으로 덮어썼다. 결정/영향 시험을 먼저 기록하고 status의 선택 step/total, iteration/max_iterations·장치응답수/상태를 추가했다. device wire/API 최종결과는 바꾸지 않았다.
+- 단계는 준비1→대상확인2→자료조회3→LLM해석4→답변정리5→표시6이다. 요청별 생략/반복되며 완료율·남은시간 추정이 아니다. native 검토회차/실제 조회건수/장치ID·분석완료/실패를 전달한다. 전체장치 경로는 gather 대기만 하던 부분을 as_completed 수신으로 바꿔 첫 장치 결과부터 status/meta를 즉시 전달한다. 기존 취소/기한/인가·자식task정리/장치별실제결과는 유지했다. 추가 LLM호출/가짜진행·인위지연은 없다.
+- 웹은 상세 원문과 단계·회차를 textContent로 보존하고 performance.now 기준 전체/현재단계 경과초를 갱신한다. phase가 바뀔 때만 단계시계를 재설정한다. 초단위 안내는 aria-hidden으로 반복음성알림을 막는다. 완료/오류/중지/초기화/로그아웃·이전run의 timer를 정리하며 terminal 뒤 늦은status를 무시한다. 구버전 text-only status도 그대로 표시한다. app.js 캐시20261110-agent-progress1로 갱신했다. CSS/레이아웃/Android는 변경하지 않았다.
+- TDD 신규 test_agent_progress: 수정 전 **2 failed (1.27s)**, 로그 `/tmp/edge-vlm-agent-progress-before.log`. 실제 소켓 한 대를 보류해 첫대응답status가 최종LLM/둘째완료 전에 도착하는지, 모든step범위/4→5→6·실제device완료·native모델회차를 검증한다. 집중 `.venv/bin/python -m pytest server/tests/test_agent_progress.py server/tests/test_agent_all_current.py server/tests/test_agent.py server/tests/test_agent_multistep.py server/tests/test_agent_repeat.py -q --tb=short` → **106 passed, 1 warning (1.91s)**. 로그 `/tmp/edge-vlm-agent-progress-focused.log`.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py --timezone Asia/Seoul` → **1280/390 각각91 passed, failures=[]**. 기존84검사에 단계/세부상태·실측시간·음성반복제외·검토회차/XSS·완료timer정리·구버전status·장치응답수·중지timer정리를 검증했다. 로그 `/tmp/edge-vlm-agent-progress-ui.log`. node --check web/app.js 및 server/tests/browser/agent_ui.js 통과.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1172 passed, 6 failed, 1 warning (44.91s)**. 기존 LLM설정경계2/runtime기대값2/SMS한도2의 운영설정·시험 기대 불일치로 동일하며 변경/skip하지 않았다. 기존 Starlette/httpx 경고1건. 로그 `/tmp/edge-vlm-agent-progress-full.log`. git diff --check 통과.
+- 적용: 서버 재시작·웹 새로고침. 실제 로컬 모델/운영/단말/Android/카메라/M5 인수는 NOT RUN. 기존 반복명령/별칭/전체장치 작업·운영설정/이미지 보존, 커밋/푸시 미실행.
+
+## 2026-11-10 — 장치 생략 현장 설명을 연결 전체 실시간 분석으로 보장
+
+- 사용자 요청으로 `현장 상황을 설명해줘` 등 장치 미지정의 명확한 현장 설명은 연결 전체에 새 분석을 요청한다(E-11/12/27, WEB-003, SRV-004/006). 구현 전에 결정/영향 시험을 기록했다. generic 문장 전체가 일치할 때만 새 경로를 사용하며 명시대상/과거/부정/인용/추가행위/임의 고유이름은 기존 처리로 보존한다.
+- 요청 시점 온라인 장치 스냅샷을 고정해 기존 VisualAnalysisTool/QueryService의 fresh_frame 질의를 asyncio.gather로 동시에 시작한다. 한 장치의 대기가 다른 장치의 시작을 막지 않는다. 요청 종료/기한/오류 시 남은 task를 취소하고 기존 query terminal 정리·pending 제거를 따른다. 실행 전 도구/실시간 한도를 검증해 일부 장치를 조용히 누락하지 않는다. 연결0대 안내,1대 단독 처리, 오프라인 제외·다시해봐에서 새 연결 스냅샷 적용이다. 서버/Android 지연 추가 없음.
+- 모든 결과 종료 뒤 모델에는 요약만 요청(tool_choice=none)하며 추가 도구/재촬영을 허용하지 않는다. 장치별 실제 분석 원문/실패 사유도 함께 표시해 모델이 일부만 언급해도 확인범위를 숨기지 않는다. 일부 실패는 done.partial=true, 전체기한/모델 오류 시 기존 부분답변으로 확보한 관찰을 보존한다. 실제 촬영시각·수신시각은 기존 로컬 표시를 사용한다. 동시 촬영/프레임 독립성은 보장하지 않는다.
+- TDD: 신규 test_agent_all_current 최초7건 **7 failed (0.31s)**로 미실행 재현(`/tmp/edge-vlm-all-current-before.log`). 최종 신규16건은2대 모두 실제질의·두 요청 시작 전 첫 결과 금지 게이트·요약입력/출력에 두 원문 보존,0대/1대·연결변경반복·상한·제외문장7·카메라 부분실패·전체기한시 성공결과보존/자식취소를 검증한다. native3회 한도 시험은 명시phone001 질의로 유지하고 이전 반복 시험은 변경된 서버 직접 수집 후 요약 경로에 맞췄다. 삭제/skip 없음.
+- 집중 `.venv/bin/python -m pytest server/tests/test_agent_all_current.py server/tests/test_agent_current_target.py server/tests/test_agent_multistep.py server/tests/test_agent_repeat.py server/tests/test_device_aliases.py -q --tb=short` → **141 passed, 1 warning (1.44s)**. 로그 `/tmp/edge-vlm-all-current-focused.log`.
+- 첫 전체 회귀는 **1164 passed, 12 failed (45.23s)**였다. 기존 설정6건 외에 일반 요청의 불필요한 선행 get_devices가 거부도구 시험6건에 영향을 주어, generic 현장 설명 전체문장 일치 시에만 inventory를 조회하도록 수정했다. 해당 거부 시험은 그대로 유지했다. 중간 로그 `/tmp/edge-vlm-all-current-full.log`, 최종 로그 `/tmp/edge-vlm-all-current-final.log`. prompt/Agent 문서와 TASKS 갱신, git diff --check 검토. UI변경 없어 브라우저 NOT RUN. 실제 로컬 모델/운영·단말/Android·카메라/M5 인수 NOT RUN. 적용은 서버 재시작 필요. 이전 작업/운영설정/이미지 보존, 커밋/푸시 미실행.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1170 passed, 6 failed, 1 warning (45.23s)**. 신규16건 모두 통과. 남은6건은 기존 LLM설정경계2·runtime기대값2·SMS한도2의 운영설정/시험 기대 불일치로 앞선 회귀와 같으며 설정 변경/시험 skip은 하지 않았다. 기존 Starlette/httpx 경고1건. git diff --check 통과.
+
+## 2026-11-10 — 번호 앞뒤·폰 축약 장치 별칭 지원
+
+- 사용자 지정에 따라 phone001에 1번 현장/현장 1번/폰1/폰 1 등 번호별칭을 공통 적용했다(E-12/19/27, WEB-003, SRV-004/006). 결정/영향 시험을 먼저 기록하고 신규 test_device_aliases에서 수정 전 **33 failed, 4 passed (0.34s)**로 누락을 재현했다. 로그 `/tmp/edge-vlm-device-alias-before.log`.
+- server/app/device_aliases.py에 실제 phoneNNN 등록 목록에 대조하는 번호 추출·전체별칭·참조유무·이력prefix 라벨을 추가했다. 현장/장치/기기/스마트폰/폰의 번호 앞뒤·공백을 지원한다. 실시간 required_visual_target, 감시 devices_in_prompt/명시대상, 이력 요약·의미회복의 대상, SMS 발송장치 참조 검증에 재사용한다. 기존 실시간 등록이름 우선·중복모호성/인가·부정/복합 정책을 유지하며 미등록 번호를 자동 생성하지 않는다. 인용 SMS 본문의 폰번호별칭은 발송장치 지시로 보지 않는다.
+- 신규53건은 별칭12형식·오프라인/다자리·실제fresh_frame 요청·모델503에서도 명시감시대상 보존·중복번호/미등록·이력prefix·SMS 이름순 첫장치와 명시대상 구분·인용본문을 검증한다. 첫 집중 `.venv/bin/python -m pytest server/tests/test_device_aliases.py server/tests/test_agent_current_target.py server/tests/test_person_monitor_targets.py server/tests/test_agent_history_summary.py server/tests/test_agent_sms.py server/tests/test_monitor_sms.py server/tests/test_agent_repeat.py -q --tb=short` → **251 passed, 1 warning (3.12s)**. 로그 `/tmp/edge-vlm-device-alias-focused.log`.
+- 이력/SMS 신규16건 추가 후 전체 검사에서 **1153 passed, 7 failed (46.31s)**: 새 이력prefix의 `1 번 현장` 공백1건과 기존 설정6건. 숫자·번 사이 공백을 라벨정규식에 반영하고 최종 전체 검사를 다시 수행했다. 중간 로그 `/tmp/edge-vlm-device-alias-full.log`, 최종 로그 `/tmp/edge-vlm-device-alias-final.log`.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1154 passed, 6 failed, 1 warning (44.93s)**. 신규53건 모두 통과. 남은6건은 기존 LLM설정경계2·runtime기대값2·SMS한도2의 운영설정/시험 기대 불일치이며 변경/skip하지 않았다. 기존 Starlette/httpx 경고1건.
+- 소스/문서 차이 및 git diff --check 검토. UI/Android/장치ID/WS 계약 변경 없음. 서버 재시작 필요. 실제 모델/운영 서버/단말·SMS 인수/브라우저는 NOT RUN. 기존 반복명령 수정·운영설정·이미지 보존, 커밋/푸시 미실행.
+
+## 2026-11-10 — Android 대기 변경 제외
+
+- 사용자가 Android 앱에서 별도 처리했다고 알려, 이 작업에서 추가한 Android 준비 대기 수정과 관련 결정/안내를 제거했다. Android 파일은 이번 작업 전 상태와 동일하다. 서버의 다시 해봐 반복 수정과 관련 회귀 결과, 기존 운영 설정/이미지는 보존했다. 서버 딜레이는 추가하지 않았다.
+- 검증: Android 변경 없음 및 git diff --check 확인. 테스트 재실행 NOT RUN(Android 변경 철회·문서 정리만 수행, 서버 코드 변경 없음).
+
+## 2026-11-10 — 다시 해봐 반복 명령 및 화면 꺼짐 카메라 오류 점검
+
+- 사용자 사례의 `다시 해봐`는 기존 단독 반복 정규식에 포함되지 않아 이전 원문 대신 일반 질문으로 처리됐다. E-27 보완 결정을 먼저 기록하고 해봐/해 봐/해봐줘/해보세요를 기존 반복 경로에 포함했다. 실패한 원문도 유지하며 새로운 turn/request_id로 실행한다. 세션·대화·만료/상한·인가·SMS/감시/삭제확인 정책은 그대로다. 부정/인용/추가조건은 반복으로 확장하지 않는다.
+- TDD: `.venv/bin/python -m pytest server/tests/test_agent_repeat.py -q --tb=short` → 수정 전 **7 failed, 21 passed (0.78s)**. 새 표현5건/API1건·실시간 오류 후 반복1건의 실패를 재현했다. 로그 `/tmp/edge-vlm-repeat-haebwa-before.log`.
+- 최종 `.venv/bin/python -m pytest server/tests/test_agent_repeat.py server/tests/test_agent_multistep.py server/tests/test_visual_queries.py server/tests/test_agent_display_time.py server/tests/test_agent.py server/tests/test_monitor_default_duration.py server/tests/test_person_monitor_direct.py -q --tb=short` → **178 passed, 1 warning (3.18s)**. 합성 소켓 첫 CAMERA_UNAVAILABLE→명시 반복→별도fresh_frame 질의 성공, 실패 원장 불변·실제 새 요청출처를 검증한다. 기존 Starlette/httpx 경고1건. 로그 `/tmp/edge-vlm-repeat-haebwa-focused.log`. git diff --check 통과.
+- 화면 꺼짐 문제는 단말이 보내는 CAMERA_UNAVAILABLE 경로임을 정적 확인했다. MainViewModel.handleServerQuery의 촬영/권한 실패, selectedImageBitmap 대체 사용·촬영 콜백 전 timestamp, VlmForegroundService의 camera 실패 시 dataSync 대체가 확인된다. 이후 성공만으로 새 촬영을 입증할 수 없다. 실제 원인은 단말 예외/권한/서비스 상태 로그 없이 확정하지 않는다. E-04에 따라 Android/카메라 코드는 수정하지 않았으며 docs/monitor-acceptance.md에 외부 재현/수정 확인 항목을 기록했다. 서버가 실패를 자동 재시도하거나 화면을 켜는 동작은 추가하지 않았다.
+- **NOT RUN:** 전체pytest(국소 반복명령 변경으로 관련 회귀 수행), 브라우저(UI변경 없음), 실제 로컬 모델/운영 서버 재시작/화면꺼짐·잠금·카메라/Android빌드·APK/M5 인수. 서버 변경 적용은 재시작 필요. 기존 runtime-config.json 운영 조정·별도이미지 보존, 이번 커밋/푸시는 미실행.
+
 ## 2026-11-09 — GitHub 원격 변경 병합
 
 - 커밋/푸시 요청 중 원격 선행 커밋으로 최초 push가 거절되어 origin/main을 fetch 후 병합했다. 원격 Android/APK 변경은 그대로 보존했으며 로컬에서 수정/검증하지 않았다. 공개 README 분리 구조를 유지하고 로컬 서버 개발 안내는 docs/development.md에 통합했다. AGENTS/TASKS/PROGRESS의 양쪽 기록을 보존했다.

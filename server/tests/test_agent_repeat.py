@@ -24,7 +24,7 @@ async def ask(service: agent.AgentService, store: Database, authorization: str, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('repeat', ['다시 해줘', '다시 해', '다시해줘.', '다시 해 주세요'])
+@pytest.mark.parametrize('repeat', ['다시 해줘', '다시 해', '다시해줘.', '다시 해 주세요', '다시 해봐', '다시 해 봐', '다시해봐.', '다시 해봐줘', '다시 해보세요'])
 async def test_repeat_uses_original_prompt_and_can_repeat_again(authorization: str, llm: dict, repeat: str) -> None:
     store, sms, ws = await environment()
     service, cid = agent.AgentService(asyncio.Lock()), uuid4()
@@ -61,7 +61,7 @@ async def test_repeat_without_accessible_previous_prompt_does_not_call_model(aut
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('prompt', ['다시 하지 마', '"다시 해줘"는 무슨 뜻이야?', '다시 해줘. 이번엔 phone002로', '감시를 다시 시작해줘'])
+@pytest.mark.parametrize('prompt', ['다시 하지 마', '"다시 해줘"는 무슨 뜻이야?', '다시 해줘. 이번엔 phone002로', '감시를 다시 시작해줘', '다시 해보지 마', '"다시 해봐"는 무슨 뜻이야?', '다시 해봐. 이번엔 phone002로'])
 async def test_repeat_only_expands_standalone_commands(authorization: str, llm: dict, prompt: str) -> None:
     store, sms, ws = await environment()
     service, cid = agent.AgentService(asyncio.Lock()), uuid4()
@@ -166,9 +166,56 @@ def test_repeat_api_reuses_conversation_without_changing_input(setup: dict, llm:
     from .test_analysis import events
     cid = str(uuid4())
     original = '등록된 장치 목록을 보여줘.'
-    for prompt in [original, '다시 해줘', '다시 해']:
+    for prompt in [original, '다시 해줘', '다시 해', '다시 해봐']:
         llm['replies'] = [[call()], '조회했습니다.']
         response = setup['client'].post('/api/v1/agent', headers=setup['headers'],
                                         json={'prompt': prompt, 'conversation_id': cid, 'turn_id': str(uuid4())})
         assert events(response)[-1]['type'] == 'done'
         assert llm['bodies'][-2]['messages'][1]['content'] == original
+
+
+@pytest.mark.asyncio
+async def test_camera_failure_then_explicit_repeat_creates_fresh_query(authorization: str, llm: dict) -> None:
+    from server.app.db import utcnow_iso
+    from .test_agent_multistep import RespondingSocket
+    from .test_visual_queries import environment as visual_environment, Socket
+
+    store, queries, _ = await visual_environment()
+    store.set_online('phone001', 'synthetic')
+
+    class FailingCamera(Socket):
+        async def send_text(self, raw: str) -> None:
+            await super().send_text(raw)
+            rid = self.messages[-1]['request_id']
+            assert store.finish_query(rid, 'failed', None, 'CAMERA_UNAVAILABLE')
+            queries.record_result('phone001', rid, {'status': 'error', 'error_code': 'CAMERA_UNAVAILABLE',
+                'error_message': '카메라 프레임을 취득할 수 없습니다.'}, utcnow_iso())
+
+    failed = FailingCamera()
+    await queries.manager.register('phone001', failed)
+    await queries.manager.mark_hello('phone001', failed)
+    service, cid = agent.AgentService(asyncio.Lock(), queries), uuid4()
+    original = '현재 뭐가 보여?'
+    def replies() -> list:
+        return ['합성 답변']
+    first = await ask(service, store, authorization, llm, original, cid, replies=replies())
+    assert first[-1]['partial']
+    assert len(failed.messages) == 1
+    old_id = failed.messages[0]['request_id']
+    assert store.get_query(old_id)['status'] == 'failed'
+    assert store.get_query(old_id)['error_code'] == 'CAMERA_UNAVAILABLE'
+
+    succeeded = RespondingSocket(store, queries, 'phone001', '새 프레임에서 작업자 1명', capture=utcnow_iso())
+    await queries.manager.register('phone001', succeeded)
+    await queries.manager.mark_hello('phone001', succeeded)
+    second = await ask(service, store, authorization, llm, '다시 해봐', cid, replies=replies())
+    assert second[-1]['type'] == 'done' and not second[-1]['partial']
+    assert len(succeeded.messages) == 1
+    new_id = succeeded.messages[0]['request_id']
+    assert new_id != old_id
+    assert succeeded.messages[0]['payload']['capture_mode'] == 'fresh_frame'
+    assert store.get_query(new_id)['status'] == 'completed'
+    assert store.get_query(old_id)['status'] == 'failed'
+    assert next(s for s in second[-1]['sources'] if s['tool'] == 'request_visual_analysis')['request_id'] == new_id
+    assert service._monitor_context(authorization, cid).last_prompt == original
+    store.conn.close()
