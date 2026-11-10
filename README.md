@@ -80,15 +80,12 @@
 | 구분 | 주소 | 비고 |
 |---|---|---|
 | 소스 저장소 | <https://gitlab.aigov.go.kr/skjang74/edge-vlm-platform> | GitLab |
-| 시험용 웹 관제 | <https://www.skjlab.xyz> | 운영/시험 서버 (**내부적으로 아래로 포워딩됨**) |
+| **시험용 웹 관제** | <https://www.skjlab.xyz> | 운영/시험 서버 (**내부적으로 아래로 포워딩됨**) |
 | 로컬 웹 관제 | <http://localhost:8000> | 소스 실행 시 |
-| 상태 확인 | <http://localhost:8000/health> | `{"status":"ok"}` |
-| 장치 WebSocket | `wss://<호스트>/ws/v1/devices/{device_id}` | 로컬은 `ws://localhost:8000/...` |
-| Android APK | `AndroidApp/release/app-release.apk` | 릴리스 빌드 |
+| **Android APK** | `AndroidApp/release/app-release.apk` | 릴리스 빌드 |
 | Android 디버그 APK | `AndroidApp/app-debug.apk` | 디버그 빌드 |
 
-- 시험용 웹 관제의 테스트 계정은 운영 담당자에게 문의하세요.
-  **별도 제출한 구동안내서에서 임시 계정 확인**
+- 시험용 웹 관제의 **테스트 계정은 별도 제출한 구동안내서에서 확인**
 
 ---
 
@@ -171,7 +168,7 @@
 | 스마트폰 | AI 현장눈 Android 앱 | 카메라 영상 취득 및 로컬 VLM 분석 |
 | 스마트폰 | OlliteRT + Gemma-4-E4B-it | 로컬 VLM 추론 서버 |
 | 중앙 웹서버 | Python 3.10 이상 (3.12 권장), FastAPI, Uvicorn | 웹서비스 및 WebSocket 통신 |
-| 데이터베이스 | SQLite | 관찰 기록, 이벤트, 감시 작업 관리 |
+| 데이터베이스 | SQLite | 시험용으로 관찰 기록, 이벤트, 감시 작업 관리 |
 | AI 추론 서버 | llama.cpp, Qwen3.5-122B-A10B | 서버 AI Agent 및 자연어 분석 |
 
 ### 5.3 권장 하드웨어 사양
