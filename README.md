@@ -271,9 +271,9 @@ python3 -m venv .venv
 cp .env.example .env
 set -a; source .env; set +a
 
-# 3) 장치 프로비저닝 (토큰 평문은 1회만 출력, DB에는 해시만 저장)
+# 3) 장치 인증용 토큰 생성 (토큰 평문은 1회만 출력, DB에는 해시만 저장)
 export EDGE_VLM_DB_PATH=./data/edge_vlm.db
-.venv/bin/python -m server.app.provision --device-id phone001
+.venv/bin/python -m server.app.provision --device-id phone003
 ```
 
 ```bash
