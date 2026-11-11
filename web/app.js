@@ -926,6 +926,9 @@ function renderAgentSources(container, sources) {
       const status = { pending: "요청 전송 · 발송 결과 대기", accepted: "장치 수락 · 발송 결과 대기", sent: "단말 발송 성공 · 수신자 도착/열람 미확인", failed: "발송 실패", expired: "기한 만료 · 미발송", unknown: "발송 결과 미확인 · 자동 재발송 없음" };
       item.textContent = `${source.device_id} · SMS ${status[source.status] || "상태 미확인"} · 요청 ${source.request_id}`;
       if (source.error_code) item.textContent += " · " + source.error_code;
+    } else if (source.tool === "delete_monitor_alerts") {
+      const label = source.operation === "deleted" ? "감시 알림 내역 삭제" : source.operation === "preview" ? "감시 알림 삭제 확인 대기" : "감시 알림 삭제 안내";
+      item.textContent = `${label} · ${source.count}건`;
     } else if (source.tool === "delete_monitor_jobs") {
       const label = source.operation === "deleted" ? "감시 목록 삭제" : source.operation === "empty" ? "삭제 대상 없음" : "감시 목록 삭제 확인 대기";
       item.textContent = `${label} · ${source.count}건`;
@@ -1015,6 +1018,10 @@ $("agent-form").addEventListener("submit", async event => {
       if (agentRun !== run || run.controller.signal.aborted || run.terminal) return;
       if (Array.isArray(update.sources)) {
         run.sources = update.sources; renderAgentSources(sourceBox, run.sources);
+        if (monitorSession && run.sources.some(source => source.tool === "delete_monitor_alerts" && source.operation === "deleted")) {
+          monitorSession.alertCursor = null; monitorSession.alertHistory = []; monitorSession.nextAlert = null;
+          monitorSession.version++;
+        }
         if (run.sources.some(source => source.tool.includes("monitor_"))) refreshMonitor();
       }
       if (update.type === "status") showAgentProgress(run, update);

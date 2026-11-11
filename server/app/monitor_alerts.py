@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
+from datetime import timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -14,6 +15,7 @@ from .db import Database, _lock
 from .monitor_jobs import MonitorService, fail
 
 STREAM_INTERVAL_SEC = 1.0
+ALERT_DELETE_LIMIT = 1000
 ALERT_SELECT = (
     "SELECT a.*,j.device_id,j.condition_text,j.mode,d.name AS device_name,d.connection_state,"
     "r.observation_id,r.observed_at,r.evaluated_at,r.evidence,r.reason,"
@@ -36,7 +38,7 @@ class MonitorAlerts:
             fail(422, "limit must be 1..200")
         with _lock:
             args: list = [owner]
-            clauses = ["j.owner_id=?"]
+            clauses = ["j.owner_id=?", "a.deleted_at IS NULL"]
             if unread_only:
                 clauses.append("a.read_at IS NULL")
             if before_id is not None:
@@ -51,7 +53,7 @@ class MonitorAlerts:
                 + " ORDER BY a.created_at DESC,a.alert_id DESC LIMIT ?", (*args, limit + 1)).fetchall()
             unread = self.store.conn.execute(
                 "SELECT count(*) FROM monitor_alerts a JOIN monitor_jobs j ON j.job_id=a.job_id"
-                " WHERE j.owner_id=? AND a.read_at IS NULL", (owner,)).fetchone()[0]
+                " WHERE j.owner_id=? AND a.read_at IS NULL AND a.deleted_at IS NULL", (owner,)).fetchone()[0]
         page = [dict(row) for row in rows[:limit]]
         return {"alerts": page, "unread_count": unread, "has_more": len(rows) > limit,
                 "next_before_id": page[-1]["alert_id"] if len(rows) > limit else None}
@@ -60,7 +62,7 @@ class MonitorAlerts:
         owner = self.jobs.owner(authorization)
         with _lock, self.store.conn:
             result = self.store.conn.execute(
-                "UPDATE monitor_alerts SET read_at=COALESCE(read_at,?) WHERE alert_id=?"
+                "UPDATE monitor_alerts SET read_at=COALESCE(read_at,?) WHERE alert_id=? AND deleted_at IS NULL"
                 " AND job_id IN (SELECT job_id FROM monitor_jobs WHERE owner_id=?)",
                 (monitor_jobs.utcnow().isoformat(), alert_id, owner))
             if result.rowcount != 1:
@@ -68,11 +70,41 @@ class MonitorAlerts:
             row = self.store.conn.execute(ALERT_SELECT + " WHERE a.alert_id=? AND j.owner_id=?", (alert_id, owner)).fetchone()
             return dict(row)
 
+    def prepare_delete(self, authorization: str | None) -> dict:
+        owner = self.jobs.owner(authorization)
+        with _lock:
+            rows = self.store.conn.execute(
+                "SELECT a.alert_id,a.read_at FROM monitor_alerts a JOIN monitor_jobs j ON j.job_id=a.job_id"
+                " WHERE j.owner_id=? AND a.deleted_at IS NULL ORDER BY a.created_at,a.alert_id LIMIT ?",
+                (owner, ALERT_DELETE_LIMIT + 1)).fetchall()
+        if len(rows) > ALERT_DELETE_LIMIT:
+            fail(422, '삭제할 알림이1000건을 초과합니다. 알림 삭제 범위를 줄여 주세요.')
+        unread = sum(row['read_at'] is None for row in rows)
+        return {'alert_ids': [row['alert_id'] for row in rows], 'count': len(rows),
+                'read_count': len(rows) - unread, 'unread_count': unread, 'owner': owner,
+                'expires_at': (monitor_jobs.utcnow() + timedelta(seconds=120)).isoformat()}
+
+    def delete_many(self, alert_ids: list[str], authorization: str | None) -> dict:
+        owner = self.jobs.owner(authorization)
+        if not 1 <= len(alert_ids) <= ALERT_DELETE_LIMIT or len(set(alert_ids)) != len(alert_ids):
+            fail(422, '삭제할 알림 스냅샷을 확인해 주세요.')
+        count = 0
+        with _lock, self.store.conn:
+            for offset in range(0, len(alert_ids), 400):
+                chunk = alert_ids[offset:offset + 400]
+                placeholders = ','.join('?' for _ in chunk)
+                result = self.store.conn.execute(
+                    "UPDATE monitor_alerts SET deleted_at=? WHERE deleted_at IS NULL"
+                    f" AND alert_id IN ({placeholders}) AND job_id IN (SELECT job_id FROM monitor_jobs WHERE owner_id=?)",
+                    (monitor_jobs.utcnow().isoformat(), *chunk, owner))
+                count += result.rowcount
+        return {'operation': 'deleted', 'count': count}
+
     def _revision(self, owner: str) -> tuple:
         with _lock:
             row = self.store.conn.execute(
                 "SELECT count(*),COALESCE(sum(a.read_at IS NULL),0),max(a.created_at),max(a.read_at)"
-                " FROM monitor_alerts a JOIN monitor_jobs j ON j.job_id=a.job_id WHERE j.owner_id=?", (owner,)).fetchone()
+                " FROM monitor_alerts a JOIN monitor_jobs j ON j.job_id=a.job_id WHERE j.owner_id=? AND a.deleted_at IS NULL", (owner,)).fetchone()
             actions = self.store.conn.execute(
                 "SELECT group_concat(x.alert_id || ':' || x.status || ':' || COALESCE(x.error_code,''))"
                 " FROM monitor_sms_actions x JOIN monitor_jobs j ON j.job_id=x.job_id WHERE j.owner_id=?", (owner,)).fetchone()[0]

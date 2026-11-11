@@ -69,6 +69,8 @@ MONITOR_TOOL_SCHEMAS = {
 @dataclass
 class MonitorContext:
     last_prompt: str | None = field(default=None, repr=False)
+    pending_alert_delete: dict | None = field(default=None, repr=False)
+    alert_delete_receipt: dict | None = field(default=None, repr=False)
     last_job: str | None = None
     last_created: str | None = None
     pending_action: str | None = None

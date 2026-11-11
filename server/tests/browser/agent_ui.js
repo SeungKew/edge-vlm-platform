@@ -272,6 +272,14 @@ window.fetch = async (url, options = {}) => {
     const empty = await send("어제 이벤트");
     await complete(empty, "해당 기간 기록이 없습니다.", [{ ...source, count: 0 }]);
     check("관찰 결과 없음 안내", last().textContent.includes("조회된 기록이 없습니다"));
+    await complete(await send("어제 발생한 중요 이벤트를 알려줘."), "저장된 이벤트는 없습니다. 별도로 관찰 보고 44건이 확인됐습니다.",
+      [{...source, tool: "get_event_history", count: 0}, {...source, count: 44}]);
+    check("이벤트0건 보고존재는 오류 아닌 정상 완료", last().querySelector(".agent-turn-status").textContent === "분석 완료" && !last().querySelector(".agent-turn-status").classList.contains("error"));
+    check("이벤트와 관찰보고 구분 표시", last().querySelector(".agent-answer").textContent.includes("이벤트는 없습니다") && last().textContent.includes("44건"));
+    await complete(await send("어제 발생한 관찰보고 중에 특이사항 있어?"), "관찰 보고 44건을 기준으로 특이사항을 정리했습니다.",
+      [{...source, count: 43}, {...source, device_id: "phone002", count: 1}]);
+    check("관찰보고 특이사항 정상 완료", last().querySelector(".agent-turn-status").textContent === "분석 완료" && last().querySelector(".agent-answer").textContent.includes("특이사항"));
+    check("오프라인 장치의 과거 보고도 근거 표시", last().querySelector(".agent-sources").textContent.includes("phone002"));
     await complete(await send("현재 어느 현장인지 미지정"), "확인할 장치를 지정해 주세요.", [{ tool: "get_devices", devices: [{ device_id: "phone001", connection_state: "online" }, { device_id: "phone002", connection_state: "online" }] }]);
     check("장치 미지정 안내와 선택 근거", last().textContent.includes("장치를 지정") && last().textContent.includes("phone002"));
     const jobReceipt = { tool: "create_monitor_job", job_id: "10000000-0000-4000-8000-000000000001", device_id: "phone001", mode: "event_driven", status: "active", expires_at: "2026-10-30T09:00:00Z" };
@@ -329,6 +337,17 @@ window.fetch = async (url, options = {}) => {
       { tool: "delete_monitor_jobs", operation: "deleted", scope: "expired", count: 1, stopped_count: 0 }]);
     await wait(() => $("monitor-job-list").children.length === 0);
     check("실제 삭제 영수증과 목록 자동 갱신", last().textContent.includes("감시 목록 삭제 · 1건"));
+    __mock.monitorJobs = [{ job_id: "00000000-0000-4000-8000-000000000001", device_id: "phone001", condition_text: "유지할 감시", status: "active", mode: "event_driven", starts_at: new Date().toISOString(), expires_at: new Date(Date.now()+3600000).toISOString() }];
+    await refreshMonitor();
+    await complete(await send("최근 감시 알림 내역을 다 삭제헤줘"), "확인·미확인 알림 내역 3건을 모두 삭제할까요?", [
+      {tool:"delete_monitor_alerts", operation:"preview", count:3, read_count:1, unread_count:2}]);
+    check("알림 내역 삭제 미리보기와 감시 유지", last().textContent.includes("감시 알림 삭제 확인 대기") && $("monitor-job-list").children.length === 1);
+    monitorSession.alertCursor = "old-alert"; monitorSession.alertHistory = [null];
+    await complete(await send("네, 삭제해줘"), "감시 알림 내역 3건을 삭제했습니다.", [
+      {tool:"delete_monitor_alerts", operation:"deleted", count:3}]);
+    await wait(() => monitorSession.alertCursor === null && !monitorSession.refreshing);
+    check("알림 삭제 영수증·페이지 초기화", last().textContent.includes("감시 알림 내역 삭제 · 3건") && monitorSession.alertHistory.length === 0);
+    check("알림 삭제가 감시 목록을 지우지 않음", $("monitor-job-list").children.length === 1);
     for (let n = 0; n < 11; n++) await complete(await send("질문 " + n), "답변 " + n);
     check("대화 10개 상한", document.querySelectorAll(".agent-exchange").length === 10 && !$("agent-messages").textContent.includes("질문 0"));
     check("대화 원문을 저장소에 쓰지 않음", [sessionStorage, localStorage].every(storage => !Array.from({ length: storage.length }, (_, i) => storage.getItem(storage.key(i))).some(value => /질문 10|답변 10/.test(value))));

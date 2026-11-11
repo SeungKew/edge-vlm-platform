@@ -1,5 +1,50 @@
 # 진행 기록
 
+## 2026-11-11 — 확인 여부와 관계없는 최근 감시 알림 내역 전체 삭제
+
+- 사용자는 `최근 감시 알림 내역을 다 삭제헤줘`를 확인/미확인과 무관하게 동작시켜 달라고 요청했다. 기존은 조회/읽음만 있고 감시 Job 삭제와 구분되는 이력삭제가 없었다. E-35 결정/영향 시험을 구현 전에 기록하고 기존 E-24와 같이120초의 같은 세션/대화 스냅샷 확인을 적용했다. 실제 운영 알림을 삭제한 작업이 아니라 기능 구현/임시DB 검증이다.
+- MonitorAlerts.prepare_delete/delete_many가 owner의 읽음/미읽음 전체를 최대1000건 스냅샷으로 확인 후 삭제표시한다. UI첫페이지 한정이 아니다. db.MONITOR_EVALUATOR_COLUMNS에 monitor_alerts.deleted_at을 추가했고 목록/미확인수/읽음/SSE 가시성에 반영했다. Alert/run/Job/SMS원장은 유지하여 평가/dedup/기존 발송상태를 바꾸지 않는다. Job은 계속 실행하며 미리보기 이후 새 알림은 남긴다. 소유자 cursor는 기존 정렬위치를 유지해 다른 창도404 없이 갱신한다. 삭제된 항목 읽음은404다.
+- Agent는 LLM 없이 명시 요청/취소/확인을 처리한다. 삭제헤줘 오타를 해당 동작에서 지원하며 수치기간/불명확범위는 전체삭제로 확대하지 않는다. Job 삭제 확인을 재사용하지 않고 다른 요청/거절/만료/새대화·세션을 차단한다. 같은 확인turn 재시도는 완료 영수증을 반환하여 새 알림을 다시 지우지 않는다. source delete_monitor_alerts는 server_request 영수증이며 모델용 쓰기도구/새REST/WS는 추가하지 않았다. alert ID 목록은 repr=False 대화 메모리에만 둔다.
+- 웹은 알림삭제 전용 preview/deleted 안내와 건수 영수증을 표시하고 실제삭제 뒤 알림 cursor/history를 초기화해 최신 목록을 갱신한다. Job 목록은 유지한다. app.js 캐시20261111-alert-delete1로 갱신했다. docs/monitor-jobs.md·agent.md·agent-tools.md 및 결정/작업상태 갱신.
+- TDD 최초 신규2건 **2 failed**로 메서드/자연어 경로 미구현을 재현했다(`/tmp/edge-vlm-alert-delete-before.log`). 최종 신규16건은 읽음혼합/스냅샷새알림/동일turn/확인표현2종·owner/read/cursor·SSErevision/reopen·55건페이지밖/SMSqueued보존·이전DB컬럼추가/롤백·거절/새요청/만료·Job확인교차차단·상한·다른세션/대화·0건/기간명시/부정 요청을 검증한다. 기존시험 삭제/skip 없음.
+- 집중 `.venv/bin/python -m pytest server/tests/test_monitor_alert_delete.py server/tests/test_monitor_alerts.py server/tests/test_monitor_delete.py server/tests/test_monitor_sms.py server/tests/test_agent_repeat.py -q --tb=short` → **156 passed, 1 warning (8.63s)**. 로그 `/tmp/edge-vlm-alert-delete-focused-final.log`. 추가 세션/대화 및0건/범위/부정5건까지 최종 전체에서 통과했다.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py --timezone Asia/Seoul` → **1280/390 각각102 passed, failures=[]**. 삭제 미리보기/실제영수증/알림페이지초기화·감시유지3건 추가. 로그 `/tmp/edge-vlm-alert-delete-ui.log`. node --check web/app.js 및 browser/agent_ui.js, git diff --check 통과.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1253 passed, 6 failed, 1 warning (45.90s)**. 로그 `/tmp/edge-vlm-alert-delete-final.log`. 기존 LLM설정경계2/runtime기대값2/SMS한도2의 운영설정·시험기대 불일치로 이전과 같으며 변경/skip하지 않았다. 기존 Starlette/httpx 경고1건. 앞선 확인표현 보완 전 전체도1247통과/같은6실패였다(`/tmp/edge-vlm-alert-delete-full.log`).
+- 적용: 서버 재시작·웹 새로고침(기존 DB는 additive column 반영). 운영 알림 삭제/실모델/실제SMS·Android·VLM/M5 인수 NOT RUN. 기존 이력조회 수정·운영설정/이미지 보존, 커밋/푸시 미실행.
+
+## 2026-11-11 — 어제 중요 관찰기록 요약의 KeyError 운영 원인 확정·수정
+
+- 사용자 원문 `어제 발생한 중요 관찰기록을 요약해줘`는 보고 원문 일부를 읽은 뒤 일반 오류로 종료됐다. 안전한 진단로그를 요청해 사용자로부터 KeyError/location=agent.py:1144를 받았고, 수정 전 해당 줄이 messages[-1]['tool_calls']임을 확인했다. 한 assistant 응답이 여러 도구를 호출하면 첫 tool 결과가 메시지 끝에 붙어 두 번째 이력의 날짜보정에서 tool_calls가 없는 tool 결과를 읽는 것이 원인이다. 질문별 표현 누락으로만 처리하지 않고 공통 native 경로를 수정했다.
+- 구현 전에 E-29/34 결정/영향 시험을 기록했다. assistant_message에 현재 도구 요청 메시지 참조를 보존해 messages에 추가하고, 각 이력의 실제 실행 날짜를 같은 참조의 tool_calls에 반영한다. 날짜보정/부족한자료·오류를 숨기는 처리가 아니며 기존 호출ID/인가/한도·tool 결과·최종모델 요약은 유지한다. 중요라는 단어를 개별매처에 추가하지 않았으며 사용자 원문을 일반 native 배치에서 그대로 검증한다.
+- 운영진단을 위해 journal에서 agent_failed 메타데이터만 찾았으나 보관된 로그가 없었다. 프로세스 이름·cwd·stdout경로 및 reload플래그/소스수정후시작 여부만 확인했고 출력은 터미널PTY였다. PTY를 읽거나 환경변수/키/원문을 수집하지 않았다. 원인 확정은 사용자가 준 안전한 로그와 같은 코드위치 재현에 근거한다. 운영서버/DB 변경·실모델 호출 없음.
+- TDD 신규 test_agent_history_batch4건 수정 전 **4 failed (0.27s)**, 로그 `/tmp/edge-vlm-history-batch-before.log`에 **같은 KeyError/location=agent.py:1144**가4회 재현됐다. 장치목록→보고, 보고→이벤트, 목록→보고→이벤트, 금지도구거부→보고의 한배치이며 날짜 인자를 일부러 전전날로 줘 서버수신기준 전날로 보정되는지 함께 검증한다. 수정 후 실제자료1건씩·assistant 인자와 tool ID/결과 일치·종합요약/정상done·다음 LLM4단계 도달·실시간질의없음을 확인했다.
+- 집중 `.venv/bin/python -m pytest server/tests/test_agent_history_batch.py server/tests/test_calendar_report_summary.py server/tests/test_calendar_event_summary.py server/tests/test_agent_history_summary.py server/tests/test_agent.py server/tests/test_agent_multistep.py server/tests/test_agent_repeat.py -q --tb=short` → **183 passed, 1 warning (2.31s)**. 로그 `/tmp/edge-vlm-history-batch-focused.log`.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1237 passed, 6 failed, 1 warning (46.55s)**. 기존 LLM설정경계2/runtime기대값2/SMS한도2의 운영설정·시험기대 불일치로 이전과 같으며 변경/skip하지 않았다. 기존 Starlette/httpx 경고1건. 로그 `/tmp/edge-vlm-history-batch-full.log`. git diff --check 통과.
+- product UI/API/DB/Android/서버지연 변경 없음. 브라우저 재실행 NOT RUN(서버 내부 참조만 변경), 실제 운영 원문 재질의/로컬모델·단말 인수 NOT RUN. 최신 서버코드 적용 후 원문 재질의 필요. 앞선 작업/운영설정·이미지 보존, 커밋/푸시 미실행.
+
+## 2026-11-11 — 관찰보고 특이사항 요청의 공통 하루 조회와 도구 응답 방어
+
+- 사용자 원문 `어제 발생한 관찰보고 중에 특이사항 있어?`는 앞선 이벤트 요청의 직접조회에 포함되지 않아 일반 모델 도구 선택 경로였다. 작업환경 설정 DB를 mode=ro로 열어 실제 AgentTools.get_observation_history로2026-11-10 자료를 확인했고 phone001 43건·phone002 1건이 정상 스키마/조회 검증을 통과했다. 원문/토큰/모델 입력은 출력하지 않았으며 DB변경 없음. 실제 운영 서버와 동일 DB/원래 예외 유형인지는 확인하지 않았다.
+- E-29/34 결정/영향 시험을 먼저 기록했다. calendar_history_scope와 _calendar_history로 이벤트/보고의 달력·등록전체/오프라인/명시별칭·모호성/한도·인가 처리를 공유한다. 보고 요청은 report만 선조회하고 report가 있을 때만 특이사항/변화를 모델로 요약한다. 이벤트0건과 독립이며 보고를 이벤트나 안전판정으로 격상하지 않는다.0건 정상done, 요약실패는 확보자료 부분답변이다. 빈 자료 안내도 실제 조회한 종류만 말하도록 보완했다.
+- 별도로 불량 native arguments(None/dict/list)의 .encode 호출에서 일반 예외가 되는 결함을 재현하고 유형 검증을 앞당겼다. function/문자열ID/도구목록/이름·빈choices·null message/불량content를 검증하며 INVALID_ARGUMENT/LLM_BAD_RESPONSE로 명시한다. 불량도구는 실행하지 않는다. 모델 이력은 SDK model_dump 대신 검증된 문자열 필드로 구성하고 비문자열 인자는 null 표시로 전달해 직렬화경고가 원문을 출력하지 않게 했다. 요약과 native 루프는 validated_completion 경계검증을 공유한다. 원래 운영 예외가 이 재현과 같다고 단정하지 않는다.
+- TDD 신규 test_calendar_report_summary 최초8건 **8 failed, 3 warnings (0.31s)**로 보고선조회 누락/빈자료 모델의존·불량args 일반오류를 재현했다(`/tmp/edge-vlm-day-reports-before.log`). 최종 신규19건: 원문4표현·offline/범위·빈보고, 불량args3/호출구조3·빈choices, 부정/인용/시간한정/복합4, 명시offline별칭, 불량요약2의 자료보존. 수정 후 불량args SDK serializer 경고는 없어졌다. 기존 시험 삭제/skip 없음.
+- 집중 `.venv/bin/python -m pytest server/tests/test_calendar_report_summary.py server/tests/test_calendar_event_summary.py server/tests/test_agent.py server/tests/test_agent_history_summary.py server/tests/test_agent_progress.py server/tests/test_agent_all_current.py -q --tb=short` → **155 passed, 1 warning (1.63s)**. 로그 `/tmp/edge-vlm-day-reports-focused.log`.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py --timezone Asia/Seoul` → **1280/390 각각99 passed, failures=[]**. 원문의 보고특이사항 정상완료·offline phone002 이력출처 표시2건 추가. 로그 `/tmp/edge-vlm-day-reports-ui.log`. product web 변경 없음. node --check server/tests/browser/agent_ui.js 및 git diff --check 통과.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1233 passed, 6 failed, 1 warning (44.86s)**. 기존 LLM설정경계2/runtime기대값2/SMS한도2의 운영설정·시험기대 불일치로 이전과 같으며 설정변경/skip하지 않았다. 기존 Starlette/httpx 경고1건. 로그 `/tmp/edge-vlm-day-reports-full.log`.
+- 적용은 서버 재시작 후 원문 재질의. 실제 로컬모델/운영서버 재시작·원래 예외/실기기·Android/VLM/SMS/M5 인수 NOT RUN. 앞선 이벤트 수정·운영설정/별도이미지 보존, 커밋/푸시 미실행.
+
+## 2026-11-11 — 어제 중요 이벤트 조회0건 이후 일반 오류 보완
+
+- 사용자 화면은 phone001의 전날 이벤트0건 조회 뒤 LLM_BAD_RESPONSE 일반 처리 예외로 끝났다.0건과 예외는 별개이며 화면만으로 원본 예외유형을 확정하지 않았다. TASKS/PROGRESS를 먼저 읽고 E-29/34 결정/영향 시험을 구현 전에 기록했다.
+- 작업환경 설정 DB를 SQLite mode=ro로 읽어2026-11-10 로컬 자정~다음자정의 집계만 확인했다: phone001 보고43·phone002 보고1, 이벤트0; 실시간질의 completed phone001 15·phone002 7, failed phone001 1. 원문/번호/토큰은 출력하지 않았고 DB 변경 없음. 운영 서버와 같은 DB인지는 확인하지 않았다. 보고/질의가 자동 이벤트가 된다고 해석하지 않는다.
+- 명확한 오늘/어제 이벤트 요청을 서버가 local calendar 범위로 고정해 저장 이벤트/참고보고를 직접 조회한다. 대상을 생략하면 등록전체이며 offline 장치의 과거자료도 포함한다. 명시 ID/이름/번호별칭을 유일하게 확인하며 모호/미등록은 묻는다.0건 이벤트는 모델 서버 추가호출 없이 정상done으로 끝내고 보고건수를 별도안내한다. 이벤트가 있는 경우만 실제 severity·원문으로 요약(tool_choice=none), 보고를 등록이벤트로 꾸미거나 질의원장을 합치지 않는다.
+- 기존 도구/입력/시간한도·truncated/부분답변/인가취소·로컬표시/원본불변을 유지했다. 일반 예외 로그에는 유형·파일명/행번호만 추가하고 원문/예외메시지/지역변수는 기록하지 않는다. 이는 실제 운영 예외의 다음 재현을 진단하기 위한 보완이며 원래 예외를 확인했다고 주장하지 않는다.
+- TDD 신규 test_calendar_event_summary 최초3건 **3 failed (0.25s)**: 빈이벤트/보고존재에도 모델실패 영향을 받는 경로 및 offline이벤트 누락을 재현했다. 로그 `/tmp/edge-vlm-day-events-before.log`. 최종15건은 해당원문·0건/보고존재·모델503에서도 정상완료,offline이벤트/반열린범위·별칭·중복이름/모호성·부정/인용/복합/시간한정 제외·뉴욕DST25시간·도구한도·권한취소비노출·요약의추가도구거부/자료보존을 검증한다. 권한취소 합성fixture는 실제 auth detail 구조에 맞게 보완했다. 기존 시험 삭제/skip 없음.
+- 집중 `.venv/bin/python -m pytest server/tests/test_calendar_event_summary.py server/tests/test_agent_history_summary.py server/tests/test_agent.py server/tests/test_agent_multistep.py -q --tb=short` → **132 passed, 1 warning (1.67s)**. 로그 `/tmp/edge-vlm-day-events-focused.log`.
+- Chromium `.venv/bin/python server/tests/agent_ui_browser.py --timezone Asia/Seoul` → **1280/390 각각97 passed, failures=[]**. 사용자원문의 이벤트0/보고44 결과가 정상완료·비오류이고 두 기록종류를 구분하는2개 검사를 추가했다. product web 변경 없음. node --check server/tests/browser/agent_ui.js 및 git diff --check 통과. 로그 `/tmp/edge-vlm-day-events-ui.log`.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1214 passed, 6 failed, 1 warning (45.69s)**. 기존 LLM설정경계2/runtime기대값2/SMS한도2의 운영설정·시험기대 불일치로 이전과 같으며 변경/skip하지 않았다. 기존 Starlette/httpx 경고1건. 로그 `/tmp/edge-vlm-day-events-full.log`.
+- 적용은 서버 재시작 후 같은 질의 재실행. 실제 로컬모델/운영서버재시작/원본예외·운영등록/단말·Android/VLM/SMS/M5 인수 NOT RUN. 기존 운영설정 조정/별도이미지 보존, 커밋/푸시 미실행.
+
 ## 2026-11-10 — 로컬 시각 표시에서 +0900/IANA 접미사 제거
 
 - 사용자 요청에 따라 `2026-11-10 16:29:24 +0900 (Asia/Seoul)`을 `2026-11-10 16:29:24`로 표시한다(E-13/34, WEB-001/002/003). 결정/영향 시험을 먼저 기록했다. 로컬 변환과 API/DB/WS 원본 ISO, timezone 요청, 조회/삭제경계·동일촬영 비교는 그대로다. DST의 표시 오프셋 구별 정책은 이 사용자 지시로 대체한다.
