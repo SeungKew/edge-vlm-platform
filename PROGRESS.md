@@ -1,5 +1,92 @@
 # 진행 기록
 
+
+## 2026-11-11 — 누적 Agent 개선 GitHub 푸시 요청의 커밋 준비
+
+- 사용자가 ‘푸시해’로 누적 변경의 커밋/원격 반영을 승인했다. main/origin main 기준03263e1이 같은 상태임을 fetch 후 확인했다. 자연어 공통계획·SMS 표현·명시 현장/전체 이력·오늘 경계·알림 목록 삭제의 코드/프롬프트/테스트/문서를 명시 경로로 스테이징한다.
+- 기존 운영 runtime-config.json 조정(확인1회/도구8초/VLM4회/SMS9·23)과 미추적 docs/design/chatgpt_generated_2504.png는 커밋에서 제외하고 보존한다. 비밀정보·운영 DB/이미지/단말 릴리스 파일을 추가하지 않는다.
+- 마지막 실제 검증은 전체1371 passed/기존설정6 failed/경고1(49.83s), 집중251 passed(2.43s), 기존 의미계획 UI Chromium1280/390 각102통과다. 코드 추가 변경 없이 git diff --check·스테이징 범위를 확인하며 결과 갱신 목적으로 시험을 반복하지 않는다. 실모델/운영삭제/SMS/실기기 인수·서버 재시작은 not run이다.
+- 이 항목은 커밋 준비 기록이며 실제 커밋 해시/원격 푸시 결과는 Git 기록과 최종 응답으로 확인한다. 적용 시 서버 재시작이 필요하다.
+
+
+## 2026-11-11 — 현장 생략 이력은 모든 등록 현장에 적용 (E-29/34/36, 사용자 명시 변경)
+
+- 사용자는 `지난 1시간 동안 어떤 변화가 있었어?`에서 현장을 지정하지 않으면 모든 현장을 조회하도록 지시했다. 기존 일반 이력의 ‘온라인 한 대 자동선택·여러 대면 질문’ 기본값을 폐기하고 등록 전체(오프라인 저장기록 포함)로 통일했다. 현재 새프레임/감시의 연결 전체 기본값은 유지하며 모델/운영 설정은 바꾸지 않았다. 구현 전 결정·영향 시험을 기록했다.
+- resolve_targets(history=True), 직접 기간 _history_summary_scope, legacy _history_meaning_scope의 기본 대상 및 load_history를 복수 대상 스냅샷으로 변경했다. 같은 요청시점의 기간으로 각 현장의 보고·이벤트를 모두 읽어 실제 데이터를 요약에 제공한다. 명시대상/대화참조는 제한을 유지하고 미등록 번호·혼동 이름은 전체로 확대하지 않는다. 모델이 대상을 생략했다고 해석해놓고 단일device_id를 보충한 경우도 등록 전체로 보정한다.
+- native 이력 도구도 원문/등록목록 대상 정책을 따른다. 하나의 model tool_call에 대해 서버가 실제 단일장치 조회를 확장하며 sources는 각 실제 대상, 복수 tool 응답은 scope=all_registered/results와 origin=server_default_all로 구별한다. native 호출을 생성한 것처럼 꾸미지 않고 각 실제 조회를 기존 도구/시간/입력·권한 한도에 포함한다. 두 번째 현장 오류/한도로 전체를 못 읽으면 확보한 실제 자료를 보존한 부분 답변으로 종료한다.
+- 프롬프트·docs/agent.md·agent-tools.md의 기존 단일 온라인 기본값을 전체 이력으로 정리했다. 같은 이름의 장치가 여러 개일 때는 필요한 대상만 확인하고 과거 기록이 없는 현장도 실제0건으로 표시한다. 단일 API/도구 스키마·REST/WS·DB·웹/Android 변경 없음. 이전 이력/삭제/SMS 수정·운영설정·미추적 이미지는 보존했다.
+- TDD 신규 최초8건 전부 실패(`/tmp/edge-vlm-history-all-before.log`,8 failed,1 warning,0.32s)로 직접/의미/legacy/native×온라인/오프라인2대의 누락을 재현했다. 최종 신규16건은4경로 전체의 실제 입력·현장별 동일기간/보고·이벤트, 명시/미등록/혼동대상3종의 비확대, 모델 임의단일ID 보정, 전체0건·미요약, 직접/native의 호출한도와 두번째현장 장애의 실제자료 부분답변을 검증한다. 기존 무대상=질문 시험은 사용자 정책 변경대로 전체4개 이력 조회를 확인하고, 별칭 해석 시험은 복수 scope 내부 타입을 반영했다. 시험 삭제/skip 없음.
+- 집중 `.venv/bin/python -m pytest server/tests/test_history_all_default.py server/tests/test_agent_history_summary.py server/tests/test_history_explicit_device.py server/tests/test_history_open_day.py server/tests/test_device_aliases.py server/tests/test_agent_semantic_plan.py server/tests/test_agent.py server/tests/test_agent_multistep.py -q --tb=short` → **251 passed,1 warning (2.43s)** (`/tmp/edge-vlm-history-all-focused-final.log`).
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1371 passed,기존설정6 failed,1 warning (49.83s)** (`/tmp/edge-vlm-history-all-full.log`). 실패는 이전과 같은 LLM설정경계2/runtime기본값2/SMS한도2이며 운영 조정을 보존했다. `git diff --check` 통과.
+- not run: 실제 로컬 모델·운영 자료 재질의/SMS·외부 Android/VLM 인수·브라우저(웹 변경 없음). 코드/캐시된 프롬프트 반영을 위해 서버 재시작이 필요하다. 운영 서버 재시작·커밋/푸시는 실행하지 않았다.
+
+
+## 2026-11-11 — 오늘 관찰 요약의 미래 기간 오인 수정 (E-29/34/36)
+
+- 사용자 요청 `오늘 관찰한 내용을 요약해줘`는 정상적인 하루 관찰 요약이다. 기존 E-36 공통 계획이 E-29에서 서버 확정한 오늘00:00~다음날00:00 범위의 종료를 일반 미래 조회로 거부해 PLAN_CLARIFY를 반환했다. 기존 달력 전용 경로/legacy 의미 복구는 허용하던 하루 경계를 신규 계획에서 놓친 회귀다. 또한 ‘관찰한 내용’이 관찰보고 전용 범위 명사에서 빠져 의미 계획으로 흘렀다.
+- agent_plan.resolve_history_period는 원문 달력 우선·일반 범위검증과 같은 대화의 실제 오늘 범위 참조를 함께 처리한다. 서버 확정 하루 경계만 미래 종료 거절과 구분하며 일반 미래·모호한 세부기간·역전/naive/31일초과는 유지한다. agent.calendar_report_scope는 관찰한 내용/관찰 내용도 기존 report 전용 선조회로 연결한다. 대상 생략 시 등록전체/오프라인 포함,0건 정상안내, 실제 보고만 모델에 전달한다.
+- 조회 계약은 기존 로컬00:00~다음날00:00/수신시각 기준/[시작포함,끝미포함)을 유지하며 미래 관찰을 생성하지 않는다. 새프레임/감시/SMS·REST/WS·DB·Android/UI/운영설정 변경 없음. 오늘의 현재 저장 자료와 미관찰 시간은 구별한다.
+- TDD 신규 최초5건 모두 실패(`/tmp/edge-vlm-today-history-before.log`,5 failed,1 warning,0.29s)로 사용자 원문/뉴욕DST/일반 의미 계획/모델 범위오류·같은기간 참조를 재현했다. 최종 신규12건은 서울/뉴욕25시간 하루·시작/끝경계·오프라인 보고/범위밖 제외, 서버 범위가 모델 범위보다 우선, 같은기간/다른장치, 실제 미래/오늘오후의 거절,0건 및 인용/부정/세부기간/문자혼합 비확대를 검증한다. 기존 시험 삭제/skip 없음.
+- 집중 `.venv/bin/python -m pytest server/tests/test_history_open_day.py server/tests/test_calendar_report_summary.py server/tests/test_calendar_event_summary.py server/tests/test_agent_semantic_plan.py server/tests/test_agent_history_summary.py server/tests/test_history_explicit_device.py server/tests/test_agent.py -q --tb=short` → **201 passed,1 warning (2.09s)** (`/tmp/edge-vlm-today-history-focused-final.log`). `git diff --check` 통과.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1355 passed, 기존 설정6 failed,1 warning (50.34s)** (`/tmp/edge-vlm-today-history-full.log`). 이전과 동일한 LLM설정경계2/runtime기본값2/SMS한도2 실패이며 운영 설정은 보존했다.
+- not run: 실제 모델/운영 자료 재질의·외부 Android/VLM 인수·브라우저(웹 변경 없음). 서버 재시작 후 반영이 필요하다. 이전 공통 계획/삭제/이력/SMS 수정과 운영설정·이미지는 보존했다.
+
+
+## 2026-11-11 — 알림 패널 이름 인용과 ‘목록 모두 지워/모든 알림을 삭제해’ 인식 수정 (E-35/36)
+
+- 사용자3문장은 감시 Job이 아닌 알림 이력 전체 삭제다. 기존 _alert_history_delete는 instruction_text로 인용한 `최근 감시 알림` 제목을 제거해 감시 변경으로 흘렀고, 제목이 남아도 단일 전체문장 검사가 `에 있는 목록`과 `지워/삭제해`의 단독 명령형을 거절했다. 실제 알림0건은 list_monitor_alerts의 기본 미확인 범위일 수 있으므로 운영DB 건수를 추정하지 않았다.
+- agent_alerts.py에서 알림 처리에 한해 정확한 패널 이름의 인용만 대상 이름으로 보존한다. 전체 지시/예시/SMS 본문은 명령으로 승격하지 않는다. 대상·전체 범위·삭제 동작을 분리해 조사/목록 연결어·명령형/정중형을 처리하며, 수치 기간·특정 장치/읽음상태/추가 작업은 전체삭제로 확대하지 않는다. 해당 요청은 native 감시 Job 삭제/조회로 보내지 않는다.
+- 실제 삭제 서비스·소유권·최대1000건·같은대화120초 확인·스냅샷/동일turn영수증을 유지한다. 알림0건은 모델을 호출하지 않고 done/empty로 끝난다. 감시 Job/평가·SMS원장과 미리보기 이후 새 알림을 보존한다. UI·DB·REST/WS·Android/운영설정 변경 없음. docs/agent.md·monitor-jobs.md·결정/작업 현황을 보완했다.
+- TDD: `.venv/bin/python -m pytest server/tests/test_monitor_alert_delete.py -q --tb=short` 최초 **13 failed, 25 passed (3.39s)** (`/tmp/edge-vlm-alert-phrase-before.log`). 신규22건은 사용자3문장 포함 표현10종의 read/unread 실제 미리보기→확인삭제/새알림·Job보존,0건3종, 인용지시/문자본문·부정/시간·장치·읽음하위범위/추가행위/전체범위미지정9종의 비확대를 검증한다. 기존 시험 삭제/skip 없음.
+- 집중 `.venv/bin/python -m pytest server/tests/test_monitor_alert_delete.py server/tests/test_monitor_alerts.py server/tests/test_monitor_delete.py server/tests/test_agent_semantic_plan.py server/tests/test_agent_repeat.py -q --tb=short` → **152 passed, 1 warning (9.63s)** (`/tmp/edge-vlm-alert-phrase-focused.log`).
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1343 passed, 기존 설정6 failed, 1 warning (49.19s)** (`/tmp/edge-vlm-alert-phrase-full.log`). 실패는 기존 LLM설정경계2/runtime기본값2/SMS한도2이며 운영 설정을 바꾸지 않았다. `git diff --check` 통과.
+- not run: 실제 모델·운영 알림 삭제/SMS·실기기 인수·브라우저(웹 코드 변경 없음). 서버 재시작 후 코드 적용이 필요하다. 기존 공통 의미 계획/이력/SMS 수정과 운영 설정·이미지는 보존했다.
+
+
+## 2026-11-11 — E-36 공통 의미·실행 계획 개선 구현 (사용자 승인)
+
+- 승인: 사용자가 E-36 검토 제안에 ‘개선해줘’로 구현을 승인했다. 구현 전 결정 문서에 채택/영향 시험을 보완했다. 미등록 장치/번호·권한·삭제 확인을 완화하지 않고 언어 해석 기회와 일관된 실행 계획을 개선했다. 이전 이력/SMS 수정·운영 runtime-config.json 조정·미추적 이미지는 보존했다.
+- RequestMeaning은 기존 스키마와 호환되는 steps(history/current/monitor/sms/explain), 복수device_ids/target_scope, condition_text/query_prompt, clarification/use_previous_period를 추가했다. 의미 없는 빈 결과는 기존 native 지시의 거절로 취급하지 않는다. 일반 구어체/미확정 감시는 실패 전에 해석하고 명시 숫자 기간과 원문 등록 장치를 우선한다. 정확히 처리하던 직접 등록/조회는 유지한다.
+- agent_plan.py는 원문/등록목록으로 대상 검증, 같은 세션/대화의 조회 대상·기간 참조, 공유 CompletionBudget을 담당한다. 현재 전체 조회를 동시에 실행하고 history→current→sms는 자료 확보 후 한 번만 요청한다. 모든 현재 확인 실패 시 상황 요약 SMS는 미발송이다. 신규 감시는 서버 서비스로 실제 등록하며 복수 장치의 idempotency key를 구분한다. source origin=server_plan, 새REST/WS/DB/Android 변경 없음.
+- 네이티브 인자 사전검증 실패도 해석·교정으로 연결하고, 감시 JSON 형식 교정은 외부 실행 전1회만 수행한다. 실패 뒤 재교정을 반복하지 않으며 잘못된 모델 형식과 실제 미확정 정보를 구분한다. 해석/교정/native 호출은 기존 max_iterations·전체/개별 기한·입력/도구 한도를 공유하며 한도를1로 설정하면 기존 native1회 경로를 유지한다.
+- 일반 명사 현장/장치를 미등록 ID로 취급하지 않고 실제 미등록/혼동 번호는 차단한다. 문장의 기간 수정 ‘말고’와 SMS 발송 부정을 분리하며 현재 단일번호/인용본문/SMS지원·원장·삭제스냅샷·소유권 검증은 유지한다. 구조화 참조는 실제 조회 target IDs/기간만 기존30분/128개 메모리에 두고 새대화/세션 경계를 지키며 번호/본문/관찰원문을 새로 저장하지 않는다.
+- 활성 프롬프트: agent_system 131행/14,530B→45행/10,991B, agent_request는 목적/steps/대상/기본값/기간/SMS/확인 기준으로 정리했다. ‘현재 현장 전체’와 ‘기타 과거 조회의 대상 확인’을 분리하고, 예시를 문구 허용 목록처럼 취급하지 않도록 했다. 5종 프롬프트 시작 검증 통과. 모델/추론 옵션은 변경하지 않았다.
+- TDD: 최초 신규6건 모두 실패(`/tmp/edge-vlm-semantic-before.log`)로 구어체/일반명사·복수대상 등록 누락을 재현했다. 최종 test_agent_semantic_plan.py 신규26건은 구어체5종/복수SMS/전체현재3종/대화참조와새대화/미등록2종/진짜확인/이력→현재→SMS/같은기간·명시다른장치/형식교정/native필드누락/공유한도/원문기간/단일현재번호3종/동일turn/카메라실패/SMS부정범위/등록부정 검증이다.
+- 집중 중 기존 시험과의 차이는 선해석 호출/공유 검토 한도를 반영했다. test_agent_multistep은 해석+native 총6회 이후7번째 호출 없음, 기존 native 전용 custom transport는 의미 결과{}를 별도 처리한다. 부정/미래/혼합 이력은 선해석을 허용해도 실제 이력/Job/query가 실행되지 않음을 계속 검사한다. 형식 오류는 같은 불량 결과를 교정에도 반환해1회 뒤 실패하도록 시험했다. 기존 시험 삭제/skip 없음.
+- 검증: 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1321 passed, 기존 설정6 failed, 1 warning (48.29s)** (`/tmp/edge-vlm-semantic-full-final.log`). 실패6건은 이전과 같은 LLM설정경계2/runtime기본값2/SMS한도2이며 운영 조정을 바꾸지 않았다. 최종 교정 재진입 방지 보완 후 `.venv/bin/python -m pytest server/tests/test_agent_semantic_plan.py server/tests/test_monitor_creation_recovery.py -q --tb=short` → **48 passed, 1 warning (0.67s)** (`/tmp/edge-vlm-semantic-repair-final.log`).
+- UI `.venv/bin/python server/tests/agent_ui_browser.py --timezone Asia/Seoul` → **1280/390 각각102 passed, failures=[]** (`/tmp/edge-vlm-semantic-ui.log`). 웹 코드를 바꾸지 않아 자산 버전은 유지했다. `git diff --check` 통과.
+- not run: 실제 Qwen의24개 구어체/반복 성능·응답시간 인수(현재 실행환경 키 미설정, 값/비밀 출력 없음), 운영Job/SMS 발송·실제 Android/VLM/M5. 코드·프롬프트 적용을 위한 서버 재시작은 필요하며 운영 서버 재시작/실제 질의는 실행하지 않았다. 합성 시험 통과를 실제 언어 일반화나 단말 인수로 주장하지 않는다.
+
+
+## 2026-11-11 — Agent가 과도하게 문구에 의존하는 문제의 전반 검토 (E-36 제안)
+
+- 사용자 요청은 전체 검토다. Agent/관리/SMS/기간/조건평가 코드와 5종 프롬프트, 기존 E-27 fallback·기본값 결정/메모리·설정/수용 시험을 읽었다. 이번 검토에서 애플리케이션/활성 프롬프트/설정은 추가 변경하지 않았고 앞선 이력/SMS 수정·운영 설정·이미지를 보존했다.
+- 확인한 P1: 도구 호출 자체가 없으면 의미 해석에 진입하지 않는 감시 표현, `좀` 등 표현에 따라 전체 새분석 보장 여부가 달라지는 정규식과 프롬프트 기본값 충돌, 일반 명사 현장/장치를 미등록 명시대상으로 거절, native 인자 사전검증이 의미복구 밖인 경로. P2: 잘못된 JSON과 실제 정보 부족의 오류 분리/교정 부재, 단일 의미 스키마와 제한된 대화참조, 실제 자연어 일반화 수용 시험 미검증. 14개 도구/시스템14,530B·해석6,218B를 확인했으나 크기만으로 모델 성능을 단정하지 않았다.
+- 재현: `/tmp/test_edge_vlm_agent_review.py`에 모델/단말/운영 DB 없는 읽기 전용 검토 probe를 작성해 `.venv/bin/python -m pytest /tmp/test_edge_vlm_agent_review.py -q --tb=short` → **7 passed (0.34s)** (`/tmp/edge-vlm-agent-review.log`). 정상 기대를 만족했다는 의미가 아니라 현재 문제 경로가 재현됐다는 뜻이다. 도구 없는 구어체 감시2건, 올바른 의미 뒤 일반명사 현장 거절, 같은 목표의 현장 설명 경로차, 불량스키마의 MONITOR_CLARIFY 혼합, 의미 스키마 표현력, 인자검증의 의미교정 미진입을 확인했다. 시험은 `/tmp`에만 두었으며 기존 회귀를 변경하지 않았다.
+- 검토 프로세스에서 로컬 키는 값 출력 없이 설정 여부만 확인했고 미설정이었다. 실제 Qwen 호출/자연어 성공률/추론 옵션 비교, 운영 등록/SMS·Android/VLM 인수·브라우저: **not run**. 문서만 바꿔 전체 pytest는 반복하지 않았다. `git diff --check` 통과. 직전 구현의 전체1295통과/기존설정6실패 결과는 실모델 품질 증거와 구별한다.
+- docs/decisions.md의 E-36에 근거/예시·목표 처리 흐름·프롬프트 원칙·단계별 범위·영향시험/24개 실모델 수용 사례 기준을 정리했다. 서버 기본값·권한/현재번호/발송·삭제동의/실행 결과 검증을 유지하고 언어 해석→공통계획→실제 실행을 통합하는 제안이다. E-27의 오류 뒤 해석 정책·의미 스키마/제한적 문맥 보완은 명세 변경이므로 AGENTS.md의 제안·영향시험 후 사용자 확인 절차에 따라 구현 승인 대기로 표시했다.
+
+
+## 2026-11-11 — 사람이 감지되면 문자(번호)로도 알려줘 인식 보완 (E-19/26, SRV-004/006)
+
+- 사용자 문장은 조건과 문자 수신자를 명시했지만 직접 등록은 `나타나면`만, 조건부 SMS 판정은 번호 바로 뒤 `으로/로/에 알려줘`만 받아 `감지되면`·괄호 번호·`로도`가 빠졌다. 두 경로에서 공통 NOTIFY_RECIPIENT를 사용하고 감지/발견을 사람 존재 조건으로 직접 등록한다. SMS/SMS 소문자·괄호 공백/번호 공백·국제번호는 기존 번호 정규화와 연계한다.
+- 기간 생략 기본24시간·현재 연결 전체, 명시 기간/대상·권한·SMS 확장·접두사·중복 방지 및 실제 알림 발생 시 발송 정책을 유지한다. 기존 Job 수정이나 즉시 SMS 발송으로 처리하지 않는다. 부정/인용/설명/복수번호/혼합행위는 직접 등록하지 않는다. 기존 일반 해석 경로는 유지한다.
+- TDD: 신규 최초10건 중 6 failed/4 passed로 사용자 문장 인식 및 실제 등록 실패를 재현(`/tmp/edge-vlm-sms-phrase-before.log`). 최종 신규15건은 표현4종·1/2대24시간 실제 Job 및 SMS 설정 저장·즉시 미발송·부정/예시/인용/연락처·복수번호/혼합/깨진괄호·명시3시간/1번현장·SMS미지원 검증이다.
+- 기존 모델 native/JSON 추출 전용 시험은 직접 등록을 피하려고 사용했던 `발견되면`이 지원 범위에 들어와 `보이면`으로 입력만 변경했다(test_agent_monitor/test_monitor_creation_recovery/test_monitor_notify_number). 기존 불량 JSON·잘못된 번호/장치·인증·기한·한도·SMS누락에 대한 검증/기대값은 유지하며 시험을 삭제/skip하지 않았다.
+- 집중 `.venv/bin/python -m pytest server/tests/test_monitor_sms_notify_phrase.py server/tests/test_person_monitor_direct.py server/tests/test_person_monitor_targets.py server/tests/test_monitor_notify_number.py server/tests/test_monitor_sms.py server/tests/test_monitor_default_duration.py server/tests/test_monitor_creation_recovery.py -q --tb=short` → **181 passed, 1 warning (2.43s)** (`/tmp/edge-vlm-sms-phrase-focused.log`). 추가 `.venv/bin/python -m pytest server/tests/test_agent_monitor.py -q --tb=short` → **65 passed, 1 warning (0.70s)** (`/tmp/edge-vlm-sms-phrase-native.log`).
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1295 passed, 기존 설정 차이 6 failed, 1 warning (47.55s)** (`/tmp/edge-vlm-sms-phrase-full-final.log`). 실패는 이전과 동일한 LLM 한도2/runtime 기본값2/SMS한도2이며 운영 설정은 보존했다. 첫 전체 실행은 지원 범위에 들어온 native 전용 입력 탓에3건이 추가 실패했고, 입력 보완 후65건 및 최종 전체에서 해결했다. `git diff --check` 통과.
+- 실제 모델/운영 Job 등록·SMS 발송/Android·VLM 인수, 브라우저: **not run**. 웹/단말/WS 변경 없음. 기존 이력 조회 수정·운영 설정·미추적 이미지는 보존했다. 적용 시 서버 재시작 필요.
+
+
+## 2026-11-11 — 과거 조회에서 명시한 현장을 다시 묻는 오류 (E-12/34, SRV-004/006)
+
+- 사용자 재현문: `지난 4시간 동안 1번 현장에서 어떤 변화가 있었어?`. 별칭 자체는 등록 목록의 phone001로 인식했지만 `_history_meaning_scope`가 모델의 device_specified 누락/false 또는 device_id 누락/불일치 때문에 원문의 대상을 버렸다. 원문에서 유일하게 확인한 등록 장치를 우선하도록 수정했다. 장치 표현의 위치와 무관하며 명시한 오프라인 장치도 해당 과거 기록을 조회한다.
+- 여러 장치/미등록 대상은 다른 장치로 대체하지 않고 되묻는다. 이 경로의 done에 기존 clarification_required=true를 추가했다. 권한/기간 검증/도구 한도/읽기 전용 정책은 유지한다. 프롬프트·Agent 문서·결정 기록을 보완했다. 웹/Android/WS 변경 없음.
+- TDD: 사용자 문장/위치/별칭 × 온라인/오프라인 8건이 수정 전 실패(`/tmp/edge-vlm-history-target-before.log`). 최종 신규 27건은 모델 false/true-null/잘못된 ID와 4시간 경계(시작 포함/종료 미포함), 실제 보고·이벤트 전달, 오프라인 대상, 복수/미등록 대상의 확인 필요, 실시간 질의 미실행을 검증한다. 기존 잘못된 ID 시험도 phone002 대체 금지를 유지하며 올바른 phone001을 읽도록 보완했다.
+- 집중: `.venv/bin/python -m pytest server/tests/test_history_explicit_device.py server/tests/test_agent_history_summary.py server/tests/test_device_aliases.py server/tests/test_agent_current_target.py server/tests/test_calendar_event_summary.py server/tests/test_calendar_report_summary.py -q --tb=short` → **200 passed, 1 warning (1.15s)**. 로그 `/tmp/edge-vlm-history-target-focused-final.log`.
+- 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1280 passed, 기존 설정 차이 6 failed, 1 warning (47.30s)**. 로그 `/tmp/edge-vlm-history-target-full.log`. 실패는 기존 runtime-config.json 운영 조정과 기본값 기대의 차이(LLM 도구 한도 2건, 확인 횟수 1건, 배포 설정 기본값 1건, SMS 제한 2건)로 이전 전체 실행과 동일하다. 기존 시험 삭제/skip 및 운영 설정 변경 없음. `git diff --check` 통과.
+- 실제 로컬 모델/운영 자료·외부 단말 인수 및 브라우저: **not run**. 기존 운영 runtime-config.json 조정과 미추적 디자인 이미지는 보존했다. 실행 중 서버는 최신 코드/프롬프트 로드를 위한 재시작이 필요하다.
+
 ## 2026-11-11 — 확인 여부와 관계없는 최근 감시 알림 내역 전체 삭제
 
 - 사용자는 `최근 감시 알림 내역을 다 삭제헤줘`를 확인/미확인과 무관하게 동작시켜 달라고 요청했다. 기존은 조회/읽음만 있고 감시 Job 삭제와 구분되는 이력삭제가 없었다. E-35 결정/영향 시험을 구현 전에 기록하고 기존 E-24와 같이120초의 같은 세션/대화 스냅샷 확인을 적용했다. 실제 운영 알림을 삭제한 작업이 아니라 기능 구현/임시DB 검증이다.

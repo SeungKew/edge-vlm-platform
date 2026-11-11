@@ -194,3 +194,75 @@ async def test_empty_scoped_and_negative_requests_are_safe(setup: dict, llm: dic
     assert result[-1]['type'] == 'done' and result[-1]['sources'][0]['operation'] == operation
     assert len(MonitorAlerts(store).list(authorization)['alerts']) == (0 if operation == 'empty' else 2)
     assert not llm['bodies']
+
+
+ALERT_DELETE_PHRASES = [
+    "'최근 감시 알림' 에 있는 목록 모두 지워",
+    '최근 감시 알림에 있는 목록 모두 지워',
+    '모든 감시 알림을 삭제해',
+    '모든 감시 알림 삭제',
+    '감시 알림 목록 전체를 지워줘',
+    '최근 감시 알림 내역을 전부 삭제해 주세요.',
+    '“최근 감시 알림”에 표시된 항목을 모두 지워 주세요',
+    '최근 감시 알림의 목록을 모두 삭제해',
+    '감시 알림 전체 목록을 제거해줘',
+    '모든 감시 알림을 없애줘',
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prompt', ALERT_DELETE_PHRASES)
+async def test_alert_panel_delete_phrases_preview_all_states_then_delete(setup: dict, llm: dict, prompt: str) -> None:
+    ids = seed(setup, 3)
+    store, authorization = setup['main'].db, setup['headers']['Authorization']
+    alerts = MonitorAlerts(store)
+    alerts.read(ids[0], authorization)
+    service, cid = AgentService(asyncio.Lock()), uuid4()
+    llm['status'] = 503
+    preview = await collect(service.events(store, AgentRequest(prompt=prompt, conversation_id=cid), authorization))
+    assert preview[-1]['type'] == 'done', preview[-1]
+    receipt = preview[-1]['sources'][0]
+    assert receipt['tool'] == 'delete_monitor_alerts' and receipt['operation'] == 'preview', receipt
+    assert (receipt['count'], receipt['read_count'], receipt['unread_count']) == (3, 1, 2)
+    assert store.conn.execute('SELECT count(*) FROM monitor_alerts WHERE deleted_at IS NULL').fetchone()[0] == 3
+    new = seed(setup, 1)[0]
+    jobs_before = [tuple(row) for row in store.conn.execute('SELECT job_id,status,deleted_at FROM monitor_jobs ORDER BY job_id')]
+    deleted = await collect(service.events(store, AgentRequest(prompt='네, 삭제해줘', conversation_id=cid), authorization))
+    assert deleted[-1]['sources'][0]['operation'] == 'deleted' and deleted[-1]['sources'][0]['count'] == 3
+    assert [row['alert_id'] for row in alerts.list(authorization, unread_only=False)['alerts']] == [new]
+    assert [tuple(row) for row in store.conn.execute('SELECT job_id,status,deleted_at FROM monitor_jobs ORDER BY job_id')] == jobs_before
+    assert not llm['bodies'] and not llm.get('interpretation_bodies')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prompt', ALERT_DELETE_PHRASES[:3])
+async def test_alert_panel_delete_phrases_empty_is_normal(setup: dict, llm: dict, prompt: str) -> None:
+    llm['status'] = 503
+    response = await collect(AgentService(asyncio.Lock()).events(setup['main'].db,
+        AgentRequest(prompt=prompt, conversation_id=uuid4()), setup['headers']['Authorization']))
+    assert response[-1]['type'] == 'done' and not response[-1]['partial'], response[-1]
+    assert response[-1]['sources'][0]['operation'] == 'empty'
+    assert not llm['bodies'] and not llm.get('interpretation_bodies')
+
+
+@pytest.mark.parametrize('prompt', [
+    "'최근 감시 알림'에 있는 목록 모두 지우지 마",
+    '"최근 감시 알림 목록 모두 지워"라는 예시를 설명해줘',
+    '최근 1시간 감시 알림 목록 모두 지워',
+    '미확인 감시 알림만 모두 삭제해',
+    '1번 현장의 모든 감시 알림을 삭제해',
+    '감시 알림 모두 삭제해. 그리고 모든 감시도 취소해',
+    '감시 알림 목록 모두 삭제하지 말고 보여줘',
+    '최근 감시 알림 목록을 지워',
+    "문자 본문: '최근 감시 알림 목록 모두 지워'",
+])
+def test_alert_panel_delete_phrases_do_not_expand_scope_or_quoted_actions(setup: dict, prompt: str) -> None:
+    seed(setup, 2)
+    store, authorization = setup['main'].db, setup['headers']['Authorization']
+    service, cid = AgentService(asyncio.Lock()), uuid4()
+    context = service._monitor_context(authorization, cid)
+    result = service._alert_history_delete(store, AgentRequest(prompt=prompt, conversation_id=cid), authorization, context, str(uuid4()))
+    assert result is None or result[1]['operation'] in ('clarify', 'cancelled')
+    assert context.pending_alert_delete is None
+    assert store.conn.execute('SELECT count(*) FROM monitor_alerts WHERE deleted_at IS NULL').fetchone()[0] == 2
+    assert store.conn.execute('SELECT count(*) FROM monitor_jobs WHERE deleted_at IS NULL').fetchone()[0] == 1

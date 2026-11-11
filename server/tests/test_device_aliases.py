@@ -94,7 +94,7 @@ def test_alias_history_summary_scope(alias: str) -> None:
     from zoneinfo import ZoneInfo
     scope = agent._history_summary_scope(f'{alias}에서 최근 1시간 동안 일어난 일을 요약해줘',
         inventory(), datetime(2026, 11, 10, 9, tzinfo=ZoneInfo('Asia/Seoul')))
-    assert scope is not None and scope[1] == 'phone001'
+    assert scope is not None and scope[1] == ('phone001',)
 
 
 @pytest.mark.asyncio
