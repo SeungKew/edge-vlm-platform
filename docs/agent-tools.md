@@ -76,3 +76,10 @@ Pydantic 모델의 `model_json_schema()`로 정확한 스키마를 얻는다.
 .venv/bin/python -m pytest server/tests/ -q
 git diff --check
 ```
+
+### 서버 처리 출처: delete_monitor_alerts (E-35)
+
+이 이름은 모델 호출용 도구가 아닌 Agent의 명시적 알림내역 삭제/확인 처리 영수증이다.
+서버가 소유자 범위의 스냅샷을 정하고 sources에 tool/delete_monitor_alerts, origin/server_request,
+operation(preview/deleted/empty/clarify/expired/cancelled), count와 미리보기의 read_count/unread_count를 제공한다.
+alert_id 목록은 대화 메모리에만 보관하며 모델 인자나 사용자 확인문으로 재구성하지 않는다.

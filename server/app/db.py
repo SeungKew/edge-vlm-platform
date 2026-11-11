@@ -204,6 +204,7 @@ CREATE TABLE IF NOT EXISTS event_alarm_acknowledgements (
 
 # J2 additive migration for existing J1 files; definitions are constant SQL.
 MONITOR_EVALUATOR_COLUMNS = {
+    "monitor_alerts": {"deleted_at": "TEXT"},  # E-35 retain alert/SMS dedup records.
     "photo_requests": {"upload_error_code": "TEXT"},  # E-23 additive diagnostics for existing files.
     "monitor_jobs": {
         "query_prompt": "TEXT",  # E-30: 단말 관찰 질문과 서버 알림 조건을 분리한다.
