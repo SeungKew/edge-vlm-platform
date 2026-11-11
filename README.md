@@ -1,4 +1,4 @@
-# AI 현장눈 (Edge VLM Platform)
+# AI 현장눈 (Edge AI와 Agentic AI 기반 범용 현장관제 플랫폼)
 
 스마트폰 카메라와 온디바이스 VLM이 현장을 분석하고, 서버 AI Agent가 그 결과를
 축적·요약·감시하는 **엣지 AI 기반 현장 관제 플랫폼**입니다.
@@ -80,15 +80,12 @@
 | 구분 | 주소 | 비고 |
 |---|---|---|
 | 소스 저장소 | <https://gitlab.aigov.go.kr/skjang74/edge-vlm-platform> | GitLab |
-| 시험용 웹 관제 | <https://www.skjlab.xyz> | 운영/시험 서버 (**내부적으로 아래로 포워딩됨**) |
+| **시험용 웹 관제** | <https://www.skjlab.xyz> | 운영/시험 서버 (**내부적으로 아래로 포워딩됨**) |
 | 로컬 웹 관제 | <http://localhost:8000> | 소스 실행 시 |
-| 상태 확인 | <http://localhost:8000/health> | `{"status":"ok"}` |
-| 장치 WebSocket | `wss://<호스트>/ws/v1/devices/{device_id}` | 로컬은 `ws://localhost:8000/...` |
-| Android APK | `AndroidApp/release/app-release.apk` | 릴리스 빌드 |
+| **Android APK** | `AndroidApp/release/app-release.apk` | 릴리스 빌드 |
 | Android 디버그 APK | `AndroidApp/app-debug.apk` | 디버그 빌드 |
 
-- 시험용 웹 관제의 테스트 계정은 운영 담당자에게 문의하세요.
-  **별도 제출한 구동안내서에서 임시 계정 확인**
+- 시험용 웹 관제의 **테스트 계정은 별도 제출한 구동안내서에서 확인**
 
 ---
 
@@ -171,7 +168,7 @@
 | 스마트폰 | AI 현장눈 Android 앱 | 카메라 영상 취득 및 로컬 VLM 분석 |
 | 스마트폰 | OlliteRT + Gemma-4-E4B-it | 로컬 VLM 추론 서버 |
 | 중앙 웹서버 | Python 3.10 이상 (3.12 권장), FastAPI, Uvicorn | 웹서비스 및 WebSocket 통신 |
-| 데이터베이스 | SQLite | 관찰 기록, 이벤트, 감시 작업 관리 |
+| 데이터베이스 | SQLite | 시험용으로 관찰 기록, 이벤트, 감시 작업 관리 |
 | AI 추론 서버 | llama.cpp, Qwen3.5-122B-A10B | 서버 AI Agent 및 자연어 분석 |
 
 ### 5.3 권장 하드웨어 사양
@@ -274,9 +271,9 @@ python3 -m venv .venv
 cp .env.example .env
 set -a; source .env; set +a
 
-# 3) 장치 프로비저닝 (토큰 평문은 1회만 출력, DB에는 해시만 저장)
+# 3) 장치 인증용 토큰 생성 (토큰 평문은 1회만 출력, DB에는 해시만 저장)
 export EDGE_VLM_DB_PATH=./data/edge_vlm.db
-.venv/bin/python -m server.app.provision --device-id phone001
+.venv/bin/python -m server.app.provision --device-id phone003(추가할 장치명)
 ```
 
 ```bash
@@ -350,7 +347,7 @@ cd AndroidApp
 ```
 
 1. `config.json`의 `llm.base_url`에 LLM 서버 주소를 입력합니다.
-2. `llm.model`에 모델 식별자(예: `Qwen3.5-122B`)를 입력합니다.
+2. `llm.model`에 모델 식별자(예: `Qwen3.5-122B`, DGX Spark에서 구동)를 입력합니다.
 3. API 인증키는 환경변수 `LOCAL_LLM_API_KEY`에 설정합니다.
 4. 서버를 재시작한 뒤 AI Agent의 자연어 질의응답과 Tool Calling을 확인합니다.
 
@@ -399,7 +396,7 @@ SMS 속도 제한, 프롬프트 경로를 정의합니다. 값 변경 후에는 
 
 ---
 
-## 9. 환경 설정
+## 9. (참고) 환경 설정
 
 서버는 `EDGE_VLM_*` 환경변수를 **import 시점**에 읽습니다. 변경 후에는 항상 재시작하세요.
 `.env`는 자동 로드되지 않습니다.
@@ -422,7 +419,7 @@ SMS 속도 제한, 프롬프트 경로를 정의합니다. 값 변경 후에는 
 
 ---
 
-## 10. 테스트 및 검증
+## 10. (참고) 테스트 및 검증
 
 ```bash
 # 서버 전체 테스트 (로컬 LLM API는 모킹되며 키/네트워크 불필요)
@@ -450,7 +447,7 @@ node --check web/app.js
 
 ---
 
-## 11. 보안 및 운영 주의사항
+## 11. (참고) 보안 및 운영 주의사항
 
 - **관리자 인증**: `EDGE_VLM_REQUIRE_ADMIN_AUTH=true`를 유지하세요. 로컬 개발에서만 해제합니다.
 - **전송 구간 암호화**: `ws://`는 로컬호스트 개발용입니다. 실제 배포는 HTTPS/WSS와
@@ -487,7 +484,7 @@ node --check web/app.js
 - **알림 범위**: 열려 있는 관리자 웹에서만 표시됩니다. OS Push/문자/메일은 없습니다.
 - **선택 확장**: SMS와 사진은 `sms_v1`/`photo_v1` 협상이 성공한 장치에서만 동작합니다.
   사진은 5분 후 삭제되며 영상·스트리밍은 지원하지 않습니다.
-
+(참고) 
 ---
 
 ## 13. 관련 문서
