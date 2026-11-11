@@ -195,15 +195,16 @@ def test_unknown_or_conflicting_explicit_device_does_not_select_another() -> Non
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_device_asks_from_actual_inventory_without_model_guess(
+async def test_omitted_device_reads_all_actual_inventory_without_model_guess(
         store: Database, authorization: str, llm: dict) -> None:
     store.upsert_device('phone002', 'synthetic')
     store.set_online('phone002', '1')
     result = await run(store, authorization, '1시간 동안 있었던 일 요약해줘')
     text = ''.join(item.get('text', '') for item in result if item['type'] == 'delta')
     assert result[-1]['type'] == 'done' and 'phone001' in text and 'phone002' in text
-    assert '장치' in text and '지정' in text
-    assert [source['tool'] for source in result[-1]['sources']] == ['get_devices']
+    histories = [source for source in result[-1]['sources'] if source['tool'].endswith('_history')]
+    assert len(histories) == 4 and {source['device_id'] for source in histories} == {'phone001', 'phone002'}
+    assert not result[-1].get('clarification_required')
     assert not llm['bodies']
 
 
@@ -284,7 +285,10 @@ async def test_non_history_instruction_does_not_trigger_semantic_recovery(
     llm['replies'] = ['실행하지 않았습니다.']
     result = await run(store, authorization, prompt)
     assert not any(source['tool'].endswith('_history') for source in result[-1]['sources'])
-    assert not llm.get('interpretation_bodies')
+    # E-36 may interpret intent up front; this still must not execute history/actions.
+    assert len(llm.get('interpretation_bodies', [])) <= 1
+    assert not store.conn.execute('SELECT 1 FROM monitor_jobs').fetchone()
+    assert not store.conn.execute('SELECT 1 FROM queries').fetchone()
 
 
 @pytest.mark.asyncio
@@ -296,7 +300,9 @@ async def test_semantic_recovery_does_not_substitute_a_different_explicit_device
     llm['meanings'] = [{'device_id': 'phone002', 'history_query': {'start_at': '2026-10-29T10:00:00+09:00',
         'end_at': '2026-10-29T12:00:00+09:00', 'device_specified': True}}]
     result = await run(store, authorization, 'phone001의 지난 두 시간 사이 어떤 변화가 있었는지 간추려 줄래?')
-    assert result[-1]['type'] == 'done' and [source['tool'] for source in result[-1]['sources']] == ['get_devices']
+    assert result[-1]['type'] == 'done'
+    histories = [source for source in result[-1]['sources'] if source['tool'].endswith('_history')]
+    assert len(histories) == 2 and all(source['device_id'] == 'phone001' for source in histories)
     assert len(llm['bodies']) == 1
 
 

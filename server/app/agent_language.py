@@ -17,6 +17,12 @@ from .sms import normalize_number
 QUOTES = re.compile(r'''["“]([^"”]*)["”]|['‘]([^'’]*)['’]''')
 
 
+# Explicit notification destination, shared by SMS authorization and direct registration.
+_NOTIFY_NUMBER = r'(?:010[-\s]?[0-9]{4}[-\s]?[0-9]{4}|\+[1-9][0-9]{1,14})'
+NOTIFY_RECIPIENT = (r'(?:' + _NOTIFY_NUMBER + r'\s*(?:으로|로|에)(?:도)?|'
+                    r'(?:문자|SMS)\s*\(\s*' + _NOTIFY_NUMBER + r'\s*\)\s*(?:으로|로)(?:도)?)')
+
+
 def instruction_text(prompt: str) -> str:
     return QUOTES.sub(' ', prompt)
 
@@ -73,10 +79,40 @@ class RequestMeaning(BaseModel):
     delete_scope: Literal['all', 'expired'] | None = None
     conceptual: bool = Field(default=False, strict=True)
     history_query: HistoryQueryMeaning | None = None
+    steps: list[Literal['history', 'current', 'monitor', 'sms', 'explain']] = Field(default_factory=list, max_length=4)
+    device_ids: list[str] = Field(default_factory=list, max_length=8)
+    target_scope: Literal['unspecified', 'explicit', 'all', 'context', 'unresolved'] = 'unspecified'
+    condition_text: str | None = Field(default=None, min_length=1, max_length=2000)
+    query_prompt: str | None = Field(default=None, min_length=1, max_length=2000)
+    clarification: str | None = Field(default=None, min_length=1, max_length=500)
+    use_previous_period: bool = Field(default=False, strict=True)
+
+    @model_validator(mode='after')
+    def valid_plan(self) -> RequestMeaning:
+        allowed = [[], ['current'], ['history'], ['monitor'], ['sms'], ['explain'],
+                   ['history', 'current'], ['current', 'sms'], ['history', 'sms'], ['history', 'current', 'sms']]
+        if self.steps not in allowed or len(set(self.device_ids)) != len(self.device_ids):
+            raise ValueError('Invalid ordered plan')
+        if self.device_id and self.device_ids and self.device_ids != [self.device_id]:
+            raise ValueError('Conflicting device targets')
+        if 'monitor' in self.steps and self.monitor_action is None:
+            raise ValueError('Monitor plan requires an action')
+        if 'history' in self.steps and self.history_query is None and not self.use_previous_period:
+            raise ValueError('History step requires a period')
+        if self.steps and 'history' not in self.steps and self.history_query is not None:
+            raise ValueError('Unexpected history period')
+        if self.steps and 'monitor' not in self.steps and (self.sms_mode == 'conditional'
+                or self.duration_seconds is not None or self.expires_at is not None or self.interval_seconds is not None):
+            raise ValueError('Monitor settings require a monitor plan')
+        if 'sms' in self.steps and self.sms_mode != 'immediate':
+            raise ValueError('SMS step requires immediate user consent')
+        if self.steps and 'monitor' not in self.steps and self.monitor_action is not None:
+            raise ValueError('Conflicting plan action')
+        return self
 
     @model_validator(mode='after')
     def history_is_read_only(self) -> RequestMeaning:
-        if self.history_query is not None:
+        if self.history_query is not None and not self.steps:
             if (self.monitor_action is not None or self.sms_mode != 'none' or self.sms_device_id is not None
                     or self.confirmation != 'unclear' or self.delete_scope is not None or self.conceptual
                     or self.duration_seconds is not None or self.expires_at is not None or self.interval_seconds is not None
@@ -95,14 +131,16 @@ class RequestMeaning(BaseModel):
 
 
 async def interpret_request(client: AsyncOpenAI, prompt: str, devices: list[dict], *,
-                            pending_action: str | None, timezone: str, now: datetime | None = None) -> RequestMeaning | None:
+                            pending_action: str | None, timezone: str, now: datetime | None = None,
+                            reference: dict | None = None) -> RequestMeaning | None:
     from .monitor_jobs import utcnow
     instructions = (config.prompt_text('agent_request') + f'\n현재 요청의 시간대: {timezone}. '
                     '날짜·시각의 오프셋은 이 시간대의 해당 날짜를 기준으로 계산하세요.\n스키마: '
                     + json.dumps(RequestMeaning.model_json_schema(), ensure_ascii=False))
     messages = [{'role':'system', 'content':instructions}, {'role':'user', 'content':json.dumps({
         'request':prompt, 'devices':[{'device_id':d['device_id'], 'name':d.get('name', '')} for d in devices],
-        'pending_action':pending_action, 'now':(now if now is not None else utcnow()).astimezone(ZoneInfo(timezone)).isoformat()}, ensure_ascii=False)}]
+        'pending_action':pending_action, **({'reference': reference} if reference else {}),
+        'now':(now if now is not None else utcnow()).astimezone(ZoneInfo(timezone)).isoformat()}, ensure_ascii=False)}]
     if len(json.dumps(messages, ensure_ascii=False).encode('utf-8')) > config.LOCAL_LLM_MAX_CONTEXT_BYTES:
         return None
     try:
@@ -115,9 +153,16 @@ async def interpret_request(client: AsyncOpenAI, prompt: str, devices: list[dict
         if not response.choices or response.choices[0].finish_reason != 'stop':
             return None
         meaning = RequestMeaning.model_validate_json(response.choices[0].message.content)
+        if meaning == RequestMeaning():
+            return None  # An empty result is not a semantic veto of a valid native request.
         allowed = {row['device_id'] for row in devices}
-        if any(value is not None and value not in allowed for value in (meaning.device_id, meaning.sms_device_id)):
+        if any(value is not None and value not in allowed for value in (meaning.device_id, meaning.sms_device_id, *meaning.device_ids)):
             return None
+        if meaning.monitor_action == 'create':
+            from .agent_monitor import explicit_period
+            literal_duration = explicit_period(instruction_text(prompt))
+            if literal_duration is not None:
+                meaning = meaning.model_copy(update={'duration_seconds': literal_duration, 'expires_at': None})
         return meaning
     except asyncio.CancelledError:
         raise

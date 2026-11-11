@@ -13,7 +13,8 @@ from server.app.agent_monitor import AgentRequest
 from .test_agent import authorization, llm, call, collect
 from .test_monitor_notify_number import PROMPT as PERSON_PROMPT
 
-PROMPT = PERSON_PROMPT.replace("나타나면", "발견되면")
+# Keep exercising model extraction rather than the expanded direct-registration phrases.
+PROMPT = PERSON_PROMPT.replace("나타나면", "보이면")
 from .test_sms import environment, Socket
 
 
@@ -155,13 +156,15 @@ async def test_recovery_invalid_arguments_do_not_register(authorization: str, ll
     elif mutation == 'blank-condition':
         values['condition_text'] = ' '
     llm['replies'] = ['감시를 등록했습니다.', 'bad json' if mutation == 'invalid-json' else json.dumps(values)]
+    if mutation in ('invalid-json', 'blank-condition'):
+        llm['replies'].append(llm['replies'][-1])  # E-36 permits one format correction before failure.
     prompt = PROMPT.replace('으로 알려줘', '으로 "지정한 원문"이라는 문자를 보내줘') if mutation == 'quoted-body' else PROMPT
     events = await collect(AgentService(asyncio.Lock(), sms_service=sms).events(store, AgentRequest(prompt=prompt), authorization))
     assert events[-1]['type'] == 'error'
     assert not events[-1]['partial']
     assert store.conn.execute('SELECT COUNT(*) FROM monitor_jobs').fetchone()[0] == 0
     assert not ws.messages
-    assert len(llm['bodies']) == 2
+    assert len(llm['bodies']) == (3 if mutation in ('invalid-json', 'blank-condition') else 2)
     store.conn.close()
 
 

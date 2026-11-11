@@ -83,3 +83,14 @@ git diff --check
 서버가 소유자 범위의 스냅샷을 정하고 sources에 tool/delete_monitor_alerts, origin/server_request,
 operation(preview/deleted/empty/clarify/expired/cancelled), count와 미리보기의 read_count/unread_count를 제공한다.
 alert_id 목록은 대화 메모리에만 보관하며 모델 인자나 사용자 확인문으로 재구성하지 않는다.
+
+
+### Agent의 현장 생략 이력 확장 (E-36 보완)
+
+원문에 대상 현장이 없는 이력 요청은 Agent가 오프라인을 포함한 등록 현장 모두에 기존
+단일장치 도구를 실제 호출한다. 도구 입력/출력 Pydantic 스키마는 그대로다. native 호출의
+모델 인자 하나를 사용자 대상 지정으로 취급하지 않고, 복수 실제 결과만 해당
+role=tool JSON의 `{scope:"all_registered",results:[HistoryResult,...]}`로 모델에 전달한다.
+실제 조회마다 소유권/인가·기간·건수/입력·도구 한도를 적용하고 출처에는 실제 device_id와
+origin=server_default_all을 표시한다. 한도나 두 번째 현장의 오류로 일부만 읽었으면
+확보 자료를 보존한 부분 답변으로 종료한다. 명시 대상/대화 참조는 임의 전체 확대하지 않는다.

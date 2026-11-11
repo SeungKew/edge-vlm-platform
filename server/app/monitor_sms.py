@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .agent_tools import ToolError
 from .db import Database, _lock
 from .sms import SmsService, normalize_number
-from .agent_language import RequestMeaning, instruction_text, recipient_numbers, sms_quotes
+from .agent_language import NOTIFY_RECIPIENT, RequestMeaning, instruction_text, recipient_numbers, sms_quotes
 
 log = logging.getLogger("edge-vlm.monitor-sms")
 
@@ -57,8 +57,7 @@ def conditional_sms(prompt: str) -> bool:
             and bool(re.search(r"보내|발송|전송|전달", instruction))
             and bool(re.search(r"면|때|발생\s*시|경우", instruction)))
     notify_number = (bool(recipient_numbers(instruction))
-        and bool(re.search(r"(?:010[-\s]?[0-9]{4}[-\s]?[0-9]{4}|\+[1-9][0-9]{1,14})"
-                           r"\s*(?:으로|로|에)\s*알려\s*(?:줘|주세요)", instruction))
+        and bool(re.search(NOTIFY_RECIPIENT + r"\s*알려\s*(?:줘|주세요)", instruction, re.I))
         and bool(re.search(r"면|때|발생\s*시|경우", instruction))
         and not re.search(r"하지|말고|알려주지|않|방법|예시|설명|가정|가능|수\s*있", instruction))
     return legacy or bool(notify_number)
@@ -72,7 +71,9 @@ def validate_instruction(prompt: str, action: SmsAction | None, device_id: str,
         return
     if not requested or action is None:
         raise ToolError("MONITOR_CLARIFY", "조건부 SMS 설정을 포함해 등록해야 합니다. 발송 장치·단일 번호·문자 내용을 확인해 주세요.")
-    if re.search(r"보내지|하지\s*(?:마|말|않)|말고|안\s*(?:보내|발송|전송)", instruction_text(prompt)):
+    negative = (r"보내지|(?:발송|전송)하지|안\s*(?:보내|발송|전송)|(?:문자|SMS)(?:는|를)?\s*(?:말고|하지\s*(?:마|말|않))"
+                if meaning else r"보내지|하지\s*(?:마|말|않)|말고|안\s*(?:보내|발송|전송)")
+    if re.search(negative, instruction_text(prompt), re.I):
         raise ToolError("MONITOR_CLARIFY", "부정된 SMS 지시로는 자동 발송을 등록할 수 없습니다.")
     bodies = sms_quotes(prompt)
     unquoted = instruction_text(prompt)

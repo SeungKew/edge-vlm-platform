@@ -89,7 +89,7 @@ async def test_default_registration_preserves_guards(authorization: str, llm: di
     store, sms, ws = await environment()
     if failure != 'no-devices':
         store.set_online('phone001', 'synthetic')
-    prompt = PROMPT.replace("나타나면", "발견되면") + (' 010-1111-1111으로도 알려줘.' if failure == 'multiple-numbers' else '')
+    prompt = PROMPT.replace("나타나면", "보이면") + (' 010-1111-1111으로도 알려줘.' if failure == 'multiple-numbers' else '')
     values = {'device_id': 'phone001', 'condition_text': '사람 존재', 'duration_seconds': 600,
               'sms_action': {'device_id': 'phone001', 'to': '010-0000-0000', 'text': '사람이 발견되었습니다.'}}
     if failure == 'missing-sms':

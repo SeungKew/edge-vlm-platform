@@ -20,8 +20,7 @@ from .display_time import format_local_time, localize_iso_text
 from .monitor_jobs import MonitorCreate, MonitorService, relative_seconds, utcnow
 from .monitor_alerts import MonitorAlerts
 from .monitor_sms import conditional_sms, validate_instruction
-from .agent_language import RequestMeaning, instruction_text
-from .sms import normalize_number
+from .agent_language import NOTIFY_RECIPIENT, RequestMeaning, instruction_text, recipient_numbers
 
 
 class AgentRequest(AnalysisRequest):
@@ -73,6 +72,8 @@ class MonitorContext:
     alert_delete_receipt: dict | None = field(default=None, repr=False)
     last_job: str | None = None
     last_created: str | None = None
+    last_targets: tuple[str, ...] = ()
+    last_period: tuple[str, str] | None = None
     pending_action: str | None = None
     pending_ids: tuple[str, ...] = ()
     pending_delete: dict | None = None
@@ -126,7 +127,7 @@ def devices_in_prompt(prompt: str, devices: list[dict]) -> set[str]:
 
 def explicit_person_alert(prompt: str) -> tuple[int, str | None, str | None] | None:
     """Match only the complete, explicit person-appearance notification request."""
-    return _explicit_alert(prompt, r"사람이\s*나타나면")
+    return _explicit_alert(prompt, r"사람이\s*(?:나타나면|감지되면|발견되면)")
 
 
 def explicit_obstacle_alert(prompt: str) -> tuple[int, str | None, str | None] | None:
@@ -140,13 +141,13 @@ def _explicit_alert(prompt: str, condition_pattern: str) -> tuple[int, str | Non
         r"(?:(?:앞으로\s*)?(?P<amount>[1-9][0-9]*)\s*(?P<unit>시간|분|초)\s*(?:동안|간)\s*)?"
         r"(?:(?P<after>[^.!?\n]+?)에서\s*)?" + condition_pattern + r"\s*"
         r"(?:(?:알려\s*(?:줘|주세요)\s*[.!?]?\s*)?"
-        r"(?P<number>010[-\s]?[0-9]{4}[-\s]?[0-9]{4}|\+[1-9][0-9]{1,14})\s*(?:으로|로)\s*)?"
-        r"알려\s*(?:줘|주세요)\s*[.!?]?\s*", prompt)
+        r"(?P<recipient>" + NOTIFY_RECIPIENT + r")\s*)?"
+        r"알려\s*(?:줘|주세요)\s*[.!?]?\s*", prompt, re.I)
     if match is None or (match['before'] is not None and match['after'] is not None):
         return None
     seconds = (int(match['amount']) * {'시간': 3600, '분': 60, '초': 1}[match['unit']]
                if match['amount'] is not None else config.MONITOR_DEFAULT_DURATION_SEC)
-    number = normalize_number(re.sub(r'\s+', '', match['number'])) if match['number'] else None
+    number = next(iter(recipient_numbers(match['recipient']))) if match['recipient'] else None
     target = match['before'] or match['after']
     return seconds, number, target.strip() if target is not None else None
 
@@ -207,6 +208,7 @@ class MonitorTools:
         self.command = instruction_text(prompt)
         self.meaning: RequestMeaning | None = None
         self.default_creation_targets: tuple[str, ...] | None = None
+        self.resolved_creation_targets: tuple[str, ...] | None = None
         self.kind = intent(prompt)
         prompt = self.command
         self.bulk_ids: tuple[str, ...] = ()
@@ -236,10 +238,14 @@ class MonitorTools:
         self.last_error: str | None = None
 
     def apply_meaning(self, meaning: RequestMeaning) -> None:
+        if meaning.monitor_action == 'create' and re.search(r'(?:감시|등록)\s*하지\s*(?:마|말|않)', self.command):
+            raise ToolError('TOOL_NOT_ALLOWED', '감시 등록을 하지 말라는 지시가 있어 등록하지 않았습니다.')
         if (self.kind in {'create', 'pause', 'resume', 'cancel', 'delete'}
                 and meaning.monitor_action is not None and meaning.monitor_action != self.kind):
             raise ToolError('TOOL_NOT_ALLOWED', '명시된 감시 작업을 다른 작업으로 변경할 수 없습니다.')
         self.meaning = meaning
+        if meaning.steps and 'monitor' not in meaning.steps:
+            self.kind = None
         if meaning.monitor_action is not None:
             self.kind = meaning.monitor_action
         pending = self.context.pending_action
@@ -273,7 +279,8 @@ class MonitorTools:
 
     def default_creation_duration(self) -> int | None:
         """Apply the configured period only when no end or duration was specified."""
-        if self.kind != 'create' or explicit_period(self.command) is not None:
+        if (self.kind != 'create' or explicit_period(self.command) is not None
+                or self.meaning and (self.meaning.duration_seconds is not None or self.meaning.expires_at is not None)):
             return None
         period_text = re.sub(r'(?:[0-9]+|한|두|세|네|반)\s*(?:시간|분|초)\s*'
                              r'(?:마다|간격(?:으로)?|주기(?:로)?|에\s*한\s*번(?:씩)?)', '', self.command)
@@ -317,7 +324,7 @@ class MonitorTools:
             if devices and not remaining:
                 return None
             if conditional_sms(self.command) or (period is not None and devices
-                    and (len(devices) == 1 or self.default_creation_targets is not None)):
+                    and (len(devices) == 1 or self.default_creation_targets is not None or self.resolved_creation_targets is not None)):
                 return 'create_monitor_job', sorted(remaining)[0] if remaining else None
         if self.kind not in ("pause", "resume", "cancel"):
             return None
@@ -381,6 +388,8 @@ class MonitorTools:
         return tuple(sorted(self._devices()))
 
     def _devices(self) -> set[str]:
+        if self.resolved_creation_targets is not None:
+            return set(self.resolved_creation_targets)
         if self.kind == 'create' and self.default_creation_targets is not None:
             return set(self.default_creation_targets)
         if self.meaning is not None and self.meaning.device_id is not None:
@@ -390,7 +399,8 @@ class MonitorTools:
             command = re.sub(r"(?:발송|발신)\s*장치(?:는|로|를)?\s*[:=]?\s*[A-Za-z0-9_-]{1,64}", "", command)
         inventory = self.inventory.get_devices(authorization=self.authorization)["devices"]
         found = devices_in_prompt(command, inventory)
-        if not found and (has_device_reference(command) or re.search(r"현장|장치", command)) and not re.search(r"(?:모든|전체|전부|모두)\s*(?:현장|장치)", command):
+        if not found and (has_device_reference(command) or (re.search(r"현장|장치", command)
+                and not (self.meaning and re.search(r'(?:^|\s)(?:현장|장치)(?:에서|에|의|을|를|은|는)?(?:\s|$)', command)))) and not re.search(r"(?:모든|전체|전부|모두)\s*(?:현장|장치)", command):
             raise ToolError("MONITOR_CLARIFY", "등록된 대상 장치를 확인할 수 없습니다. 장치 ID와 기간을 구체적으로 알려 주세요.")
         if not found and self.kind == 'create':
             self.default_creation_targets = tuple(sorted(row['device_id'] for row in inventory
@@ -406,7 +416,7 @@ class MonitorTools:
         # Explicit sender IDs do not change the observation target.
         devices = self._devices()
         if (request.device_id not in devices
-                or (self.default_creation_targets is None and len(devices) != 1)):
+                or (self.default_creation_targets is None and self.resolved_creation_targets is None and len(devices) != 1)):
             raise ToolError("MONITOR_CLARIFY", "대상 장치와 감시 기간을 구체적으로 알려 주세요. 여러 장치는 하나씩 지정해 주세요.")
         # The same runtime defaults govern web alerts and SMS. A model cannot
         # silently change confirmations/cooldown on a natural-language request.
@@ -444,7 +454,7 @@ class MonitorTools:
         """Keep legacy single-target keys; defaults need one durable key per device."""
         if self.kind == 'create':
             self._devices()
-        return "agent_" + self.turn_id + ("_" + device_id if self.default_creation_targets is not None else "")
+        return "agent_" + self.turn_id + ("_" + device_id if self.default_creation_targets is not None or self.resolved_creation_targets is not None else "")
 
     @staticmethod
     def _receipt(row: dict) -> dict:
@@ -641,9 +651,10 @@ class MonitorTools:
 
     @property
     def incomplete_bulk(self) -> bool:
-        if self.default_creation_targets is not None:
+        targets = self.default_creation_targets if self.default_creation_targets is not None else self.resolved_creation_targets
+        if targets is not None:
             created = {row['device_id'] for name, row in self.results if name == 'create_monitor_job'}
-            if created and set(self.default_creation_targets) - created:
+            if created and set(targets) - created:
                 return True
         changed = {row["job_id"] for name, row in self.results if name in {
             "pause_monitor_job", "resume_monitor_job", "cancel_monitor_job"}}

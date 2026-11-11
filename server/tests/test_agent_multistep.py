@@ -181,7 +181,7 @@ async def test_six_iteration_limit_no_seventh_model_call(authorization: str, llm
     seed(db, "2026-10-29T10:30:00+09:00", "통로 장애물 의심")
     llm["replies"] = [[call("get_observation_history", history(), str(i))] for i in range(6)]
     events = await execute(db, service, authorization, "과거 변화를 정리해 줘.")
-    assert len(llm["bodies"]) == 6 and not ws.messages
+    assert len(llm["bodies"]) + len(llm.get("interpretation_bodies", [])) == 6 and not ws.messages
     assert events[-1]["code"] == "AGENT_LIMIT" and events[-1]["partial"]
     assert "통로 장애물 의심" in answer(events)
 

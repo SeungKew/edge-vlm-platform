@@ -15,8 +15,8 @@ from server.app.monitor_jobs import MonitorService
 from .test_agent import authorization, store, llm, call, collect
 
 
-# 명확한 나타나면 요청은 직접 등록 시험이 담당한다. 여기서는 native 경로를 유지한다.
-PROMPT = "앞으로 3시간 동안 1번 현장에서 사람이 발견되면 알려줘."
+# 나타나면/감지되면/발견되면은 직접 등록 시험이 담당한다. 여기서는 native 경로를 유지한다.
+PROMPT = "앞으로 3시간 동안 1번 현장에서 사람이 보이면 알려줘."
 PERIODIC_PROMPT = "3분 마다 phone001에서 사람이 감지되는지 확인해서 알려줘. 종료는 30분 동안만."
 
 
@@ -540,6 +540,9 @@ async def test_plain_create_does_not_drift_after_device_lookup(store: Database, 
         if request.url.path.endswith('/models'):
             return httpx.Response(200, json={'data': [{'id': config.LOCAL_LLM_MODEL}]})
         body = json.loads(request.content)
+        if body['messages'][0]['content'].startswith('EDGE_VLM_REQUEST_MEANING_V1:'):
+            return httpx.Response(200, json={'id': 'meaning', 'object': 'chat.completion', 'created': 0,
+                'model': config.LOCAL_LLM_MODEL, 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': '{}'}, 'finish_reason': 'stop'}]})
         bodies.append(body)
         if len(bodies) == 1:
             message, finish = {'role': 'assistant', 'tool_calls': [call('get_devices')]}, 'tool_calls'
