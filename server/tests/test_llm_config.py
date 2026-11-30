@@ -49,11 +49,13 @@ def test_load_alternative_model_and_key_reference(tmp_path, monkeypatch) -> None
 
 
 def test_default_config_is_independent_of_cwd(tmp_path, monkeypatch) -> None:
+    expected = json.loads((Path(__file__).resolve().parents[2] / "config.json").read_text(encoding="utf-8"))["llm"]
+    write_settings(tmp_path).rename(tmp_path / "config.json")
     monkeypatch.delenv("EDGE_VLM_CONFIG_PATH", raising=False)
     monkeypatch.chdir(tmp_path)
     module = load_config_module()
     assert not module.LOCAL_LLM_CONFIG_ERROR
-    assert module.LOCAL_LLM_MODEL == "Qwen3.5-122B"
+    assert module.LOCAL_LLM_MODEL == expected["model"]
 
 
 def test_legacy_environment_overrides(tmp_path, monkeypatch) -> None:

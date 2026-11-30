@@ -36,6 +36,8 @@ def llm(monkeypatch: pytest.MonkeyPatch) -> dict:
         if state.get("status"):
             return httpx.Response(state["status"], json={"error": {"message": "secret upstream prompt"}})
         if request.url.path.endswith("/models"):
+            if "models_body" in state:
+                return httpx.Response(200, content=state["models_body"], headers={"content-type": state["models_content_type"]})
             return httpx.Response(200, json={"data": [{"id": state.get("model", config.LOCAL_LLM_MODEL)}]})
         body = json.loads(request.content)
         if body["messages"][0]["content"].startswith("EDGE_VLM_REQUEST_MEANING_V1:"):
@@ -81,6 +83,28 @@ async def collect(events: AsyncIterator[str]) -> list[dict]:
 
 async def run(store: Database, authorization: str, prompt: str = "현재 접속 장치는 몇 대?") -> list[dict]:
     return await collect(agent.AgentService(asyncio.Lock()).events(store, analysis.AnalysisRequest(prompt=prompt), authorization))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body,content_type", [
+    ("<html>private-upstream-secret</html>", "text/html"),
+    ('[{"id":"Qwen3.6-35B"}]', "application/json"),
+    ('{"data":null}', "application/json"),
+    ('{"data":[null]}', "application/json"),
+    ('{"data":[{}]}', "application/json"),
+])
+async def test_invalid_model_inventory_is_actionable(
+    store: Database, authorization: str, llm: dict, body: str, content_type: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    llm.update(models_body=body, models_content_type=content_type)
+    events = await run(store, authorization)
+    assert events[-1]["code"] == "LLM_BAD_RESPONSE"
+    assert "/v1/models" in events[-1]["message"]
+    assert "private-upstream-secret" not in json.dumps(events) + caplog.text
+    assert "AttributeError" not in caplog.text
+    assert not llm["bodies"]
+    assert not llm.get("interpretation_bodies")
 
 
 @pytest.mark.asyncio

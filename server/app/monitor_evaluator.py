@@ -148,8 +148,7 @@ class ConditionEvaluator:
             async with asyncio.timeout(self.timeout_sec):
                 async with self.llm_lock:
                     async with analysis.new_client() as client:
-                        models = await client.models.list()
-                        if not any(model.id == config.LOCAL_LLM_MODEL for model in models.data):
+                        if not await analysis.model_available(client):
                             return unknown("LLM_MODEL_MISSING")
                         options = {"response_format": {"type": "json_object"}} if config.LOCAL_LLM_JSON_MODE else {}
                         response = await client.chat.completions.create(

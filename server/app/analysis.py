@@ -76,6 +76,27 @@ def new_client() -> AsyncOpenAI:
     )
 
 
+async def model_available(client: AsyncOpenAI) -> bool:
+    # Pagination parsing in the SDK raises AttributeError on HTML or a bare list.
+    # Keep SDK auth/status/timeout handling, but validate the JSON before using it.
+    response = await client.models.with_raw_response.list()
+    try:
+        body = response.http_response.json()
+        if not isinstance(body, dict) or not isinstance(body.get("data"), list):
+            raise ValueError("invalid model list")
+        models = body["data"]
+        if any(not isinstance(model, dict) or not isinstance(model.get("id"), str)
+               or not model["id"].strip() for model in models):
+            raise ValueError("invalid model id")
+    except ValueError:
+        raise AnalysisError(
+            "LLM_BAD_RESPONSE",
+            "로컬 LLM의 /v1/models 응답 형식이 올바르지 않습니다. "
+            "LLM 설정의 base_url과 서버의 OpenAI 호환 API 응답(data 목록·id)을 확인하세요.",
+        ) from None
+    return any(model["id"] == config.LOCAL_LLM_MODEL for model in models)
+
+
 def local_now(tz: ZoneInfo) -> datetime:
     return datetime.now(tz)
 
@@ -142,8 +163,7 @@ class AnalysisService:
                 async with self.lock:
                     async with new_client() as client:
                         yield sse("status", text="로컬 LLM 연결과 조회 기간을 확인하고 있습니다…")
-                        models = await client.models.list()
-                        if not any(model.id == config.LOCAL_LLM_MODEL for model in models.data):
+                        if not await model_available(client):
                             raise AnalysisError("LLM_MODEL_MISSING", "로컬 서버에서 설정한 모델을 찾을 수 없습니다. LLM 설정 JSON의 model을 확인하세요.")
                         start, end = await resolve_period(client, request.prompt, request.timezone, now=now)
                         rows = store.reports_between(start, end, MAX_REPORTS + 1)

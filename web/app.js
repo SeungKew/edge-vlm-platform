@@ -892,6 +892,26 @@ function stopAgentProgress(run) {
   clearInterval(run.progressTimer); run.progressTimer = null; run.terminal = true;
 }
 
+function renderAgentAnswer(container, text) {
+  const marker = "\n\n조회 출처:\n";
+  const disclaimer = "\n불확실성: 관찰 공백이 있을 수 있습니다. 보이지 않음은 존재하지 않음을 뜻하지 않습니다. 프레임의 독립성과 모델 확신의 확률은 검증되지 않았으며 현장 안전을 보장하지 않습니다.";
+  const boundary = text.lastIndexOf(marker);
+  if (boundary < 0 || !text.endsWith(disclaimer)) {
+    container.innerHTML = mdLite(text);
+    return;
+  }
+  const lines = text.slice(boundary + marker.length, -disclaimer.length).split("\n");
+  container.innerHTML = mdLite(text.slice(0, boundary));
+  const notes = document.createElement("aside"); notes.className = "agent-answer-notes";
+  const latest = lines.find(line => line.startsWith("최신 관찰 시각:"));
+  const warnings = lines.filter(line => line.startsWith("일부 실시간 확인이 실패") || line.startsWith("같은 촬영 시각의 반복 결과"));
+  notes.innerHTML = mdLite([
+    latest?.replace("최신 관찰 시각:", "관찰 시각:"), ...new Set(warnings),
+    "관찰에는 공백·오인이 있을 수 있으며, 현장 안전을 보장하지 않습니다."
+  ].filter(Boolean).join("\n"));
+  container.appendChild(notes);
+}
+
 function renderAgentSources(container, sources) {
   container.replaceChildren();
   if (!sources.length) return;
@@ -938,6 +958,11 @@ function renderAgentSources(container, sources) {
     list.appendChild(item);
   }
   details.appendChild(list);
+  if (sources.some(source => ["request_visual_analysis", "get_observation_history", "get_event_history"].includes(source.tool))) {
+    const limits = document.createElement("p");
+    limits.textContent = "관찰 공백이 있을 수 있으며, 보이지 않음은 존재하지 않음을 뜻하지 않습니다. 프레임의 독립성과 모델 확신의 확률은 검증되지 않았으며 현장 안전을 보장하지 않습니다.";
+    details.appendChild(limits);
+  }
   container.appendChild(details);
 }
 function finishAgentRun(run) {
@@ -1025,7 +1050,7 @@ $("agent-form").addEventListener("submit", async event => {
         if (run.sources.some(source => source.tool.includes("monitor_"))) refreshMonitor();
       }
       if (update.type === "status") showAgentProgress(run, update);
-      if (update.type === "delta") { run.answer += update.text || ""; body.innerHTML = mdLite(run.answer); }
+      if (update.type === "delta") { run.answer += update.text || ""; renderAgentAnswer(body, run.answer); }
       if (update.type === "done") {
         stopAgentProgress(run);
         const histories = run.sources.filter(s => s.tool === "get_observation_history" || s.tool === "get_event_history");

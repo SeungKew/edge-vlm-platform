@@ -4,8 +4,8 @@
   },
   "llm": {
     "api_type": "openai_compatible",
-    "base_url": "http://127.0.0.1:9000/v1",
-    "model": "Qwen3.5-122B",
+    "base_url": "http://127.0.0.1:30000/v1",
+    "model": "Qwen3.6-35B",
     "api_key_env": "LOCAL_LLM_API_KEY",
     "timeout_sec": 300,
     "max_tokens": 4096,

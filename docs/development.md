@@ -234,7 +234,7 @@ APScheduler 3.11.0을 사용하므로 `.venv/bin/pip install -r server/requireme
 해석한 기간과 자료 건수를 함께 표시하며, 장치의 현재 화면을 묻는 기존 실시간 질의와 독립적으로 동작한다.
 
 LLM 접속 정보는 루트 [config.json](../config.json)의 `llm` 객체에서 관리한다(E-06).
-현재 기본값은 기존 로컬 서버와 `Qwen3.5-122B`다. 다른 OpenAI 호환 로컬 LLM으로 교체하려면
+현재 설정은 SGLang `http://127.0.0.1:30000/v1`과 `Qwen3.6-35B`다. 다른 OpenAI 호환 로컬 LLM으로 교체하려면
 `base_url`, `model`과 서버별 옵션을 수정한 뒤 서버를 재시작한다. Python 코드 수정은 필요하지 않다.
 키는 `api_key_env`가 가리키는 서버 환경변수에서만 읽는다. `.env` 자동 로딩은 없으므로 같은 셸에서 설정한 뒤
 기존 서버 실행 명령으로 **서버를 재시작**한다. 키를 파일이나 명령 이력에 적지 않고 입력하는 예:
@@ -259,6 +259,12 @@ export LOCAL_LLM_API_KEY
 지정할 수 있다. 기존 `LOCAL_LLM_BASE_URL`/`LOCAL_LLM_TIMEOUT_SEC` 환경변수는 파일보다 우선하므로
 파일만으로 관리하려면 해당 환경변수를 해제한다. JSON에 실제 API 키를 넣지 않는다.
 파일 누락·JSON 오류·잘못된 값은 분석 기능에 설정 오류로 표시하고 기존 장치 기능은 유지한다.
+
+`GET /v1/models`의 HTTP 200만으로 모델 API 연결 성공을 판단하지 않는다. 응답은
+`{"data":[{"id":"설정한 모델 ID"}]}` 형태의 JSON이어야 한다. 다른 웹 서비스 포트에서 HTML을
+반환하면 SDK의 `_base_client.py:295`에서 `AttributeError`가 날 수 있다. 서버는 모델 목록을
+별도로 검증해 잘못된 형식은 `LLM_BAD_RESPONSE`와 주소 확인 안내로, 정상 목록의 모델 ID 불일치는
+`LLM_MODEL_MISSING`으로 구분한다. `base_url`의 포트와 환경변수 우선순위를 확인한 뒤 재시작한다.
 
 관리자 인증이 필요한 `POST /api/v1/analysis` 입력은
 `{"prompt":"어제 오후 3시부터 6시까지 무슨 변화가 있었어?","timezone":"Asia/Seoul"}`이다.

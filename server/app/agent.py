@@ -737,8 +737,8 @@ class AgentService:
                         client = CompletionBudget(raw_client, config.AGENT_MAX_ITERATIONS)
                         yield progress_status(2, text='질의에 사용할 모델과 대상 장치를 확인하고 있습니다…')
                         async with asyncio.timeout(config.AGENT_LLM_TIMEOUT_SEC):
-                            models = await client.models.list()
-                        if not any(m.id == config.LOCAL_LLM_MODEL for m in models.data):
+                            available = await analysis.model_available(raw_client)
+                        if not available:
                             raise ToolError("LLM_MODEL_MISSING", "설정한 로컬 모델을 찾을 수 없습니다.")
                         messages = [{"role": "system", "content": _system_prompt(request.timezone, now=request_now)},
                                     {"role": "user", "content": request.prompt}]

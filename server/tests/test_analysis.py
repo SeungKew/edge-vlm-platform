@@ -30,7 +30,7 @@ def llm(monkeypatch) -> dict:
         if state["status"] != 200:
             return httpx.Response(state["status"], json={"error": {"message": "secret upstream details"}})
         if request.url.path.endswith("/models"):
-            return httpx.Response(200, json={"object": "list", "data": [{"id": state.get("model", "Qwen3.5-122B")}]})
+            return httpx.Response(200, json={"object": "list", "data": [{"id": state.get("model", config.LOCAL_LLM_MODEL)}]})
         body = json.loads(request.content)
         assert body["model"] == config.LOCAL_LLM_MODEL
         if not body.get("stream"):

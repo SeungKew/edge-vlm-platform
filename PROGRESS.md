@@ -1,5 +1,30 @@
 # 진행 기록
 
+## 2026-11-30 — 모델 연결 및 답변 표시 개선 GitHub 커밋/푸시
+
+- 사용자 ‘github에 커밋해’ 요청에 따라 앞선 모델목록 응답검증/SGLang30000·Qwen3.6 설정과 답변 보조정보 간결화·색상완화 변경을 함께 커밋/푸시한다. fetch 결과 로컬0fdbc95보다 원격main이10커밋 앞서 있었으며 실파일차이는 README.md와 AndroidApp/app-debug.apk뿐이었다. 작업과 비중첩임을 확인하고 origin/main(5f1c568)으로 fast-forward했다. Android 구성요소를 수정하거나 인수하지 않았다.
+- 대상은 config.json, server의 공통모델목록 검증/관련시험, web답변표시/브라우저시험 및 개발·작업기록이다. 기존 운영 runtime-config.json과 미추적 docs/design/chatgpt_generated_2504.png는 제외해 보존한다. 실제키/운영DB/캡처는 추가하지 않는다.
+- 변경내용·스테이징범위와 `git diff --check`를 검토한다. 코드추가수정 없음. 이전 검증(전체1389통과/기존설정6실패, 관련145통과, Chromium라이트/다크1280·390 각108통과)을 사용하며 이번 커밋요청에서 pytest/브라우저 재실행은 **not run**이다. 실제모델/단말·운영반영도 **not run**. 최종커밋해시/푸시결과는 Git기록과 최종응답으로 확인한다.
+
+## 2026-11-26 — 질의 답변 하단 보조 정보 정리 (WEB-003, E-12/34)
+
+- 사용자 예시의 조회출처/수신/완료상태·최신관찰·긴불확실성 문구가 본문과 같은 강도로 중복 표시됐다. 웹 표시에서 서버가 생성한 완성된 출처/안내 꼬리말만 분리하고, 관찰시각과 짧은 안전안내로 요약했다. 본문·API/SSE·서버 원문은 변경하지 않았다. 상세출처는 기존 접힌 조회근거에 유지하고 긴 관찰한계도 그 안에서 확인할 수 있다.
+- 일부실시간 실패 및 같은촬영 반복 경고는 기본화면에 유지한다. 꼬리말이 없는 일반답변/스트리밍 미완성본문/뒤에 SMS영수증 등이 붙는 경우는 기존 그대로 렌더링한다. 원본문/시각의 HTML 이스케이프와 로컬시각 표시를 유지한다.
+- 보조안내는 본문보다 작은 글자와 라이트/다크 공통 muted 회색·얇은 경계로 구분하고 조회근거의 진한글씨/파란경계를 낮췄다. CSS/JS 캐시 버전20261126-answer-notes1 갱신. 서버 변경/재시작 없이 웹 새로고침으로 적용한다.
+- 검증: `node --check web/app.js`, `git diff --check` 통과. `.venv/bin/python server/tests/agent_ui_browser.py` 및 `--dark`는 각각1280/390폭 **108 passed, failures 없음** (`/tmp/edge-vlm-answer-notes-light.log`, `/tmp/edge-vlm-answer-notes-dark.log`). 신규6검사로 본문·안전문구·시각 보존/중복삭제/실패·반복경고/미완성본문/XSS/모바일폭을 확인했다. 기존 출처펼치기 전체200기록도 보존됐다.
+- 별도 테스트없는 예시렌더링(`/tmp/edge-vlm-answer-preview.py`)으로 라이트/다크1280/390 화면을 생성하고 모바일라이트·데스크톱다크 이미지를 검토했다. 캡처: `/tmp/edge-vlm-agent-Asia-Seoul-ui-focused-390.png`, `/tmp/edge-vlm-agent-dark-Asia-Seoul-ui-focused-1280.png` 등.
+- 전체pytest/서버API시험·실모델·운영브라우저·외부Android/VLM/M5: **not run** (웹 표시 변경 범위). 앞선 모델연동 수정 및 사용자 운영설정/미추적이미지는 보존했다.
+
+## 2026-11-26 — SGLang Qwen3.6-35B 전환의 모델 목록 오류 (E-06/09, SRV-004/006)
+
+- 사용자 로그는 GET9000/v1/models 200 직후 `_base_client.py:295 AttributeError`였다. 사용자가 제공한 SGLang30000 응답은 정상 `data` 목록이고 모델ID도 `Qwen3.6-35B`로 일치했다. 실제 읽기 전용 확인에서9000은200 `text/html`/비JSON,30000은키 없는 요청에401을 반환했다. 잘못된 포트의 HTML을 SDK가 모델 페이지로 변환하다 실패한 원인이다. 인증 키/응답 원문은 기록하지 않았다.
+- 사용자가 변경한 모델명은 보존하고 config.json의 base_url만 `http://127.0.0.1:30000/v1`로 수정했다. `LOCAL_LLM_BASE_URL` 환경변수는 JSON보다 우선한다. 이 검사 프로세스에는 해당 주소 환경변수와 LLM키가 없으며 운영 프로세스 환경/재시작은 확인하지 않았다.
+- analysis.model_available에서 SDK raw response를 통해 기존 인증/상태/타임아웃 처리를 유지하며 JSON객체/data배열/모든id문자열을 검증한다. HTML/최상위배열/불량목록은 본문 공개 없이 LLM_BAD_RESPONSE와 /v1/models·base_url 확인 안내로 종료한다. 정상목록의 모델누락은 기존 LLM_MODEL_MISSING을 유지한다. Agent/분석/감시 판정에 공통 적용하고 REST/WS·DB·도구 실행 정책은 유지했다.
+- TDD: 신규 Agent5건 최초5실패로 HTML과배열의 사용자로그와 동일한 SDK AttributeError 및 data불량을 재현했다. 신규 공통13건은 정상JSON·잘못된/없는Content-Type, 새모델/다른모델/빈목록/정확ID매칭과401전파를 검증한다. 기존 분석모의응답의 옛모델 고정값을 현재설정으로 변경하고 cwd독립 설정시험은 저장소JSON과 임시cwd의 다른JSON을 대조하도록 보완했다. 시험 삭제/skip 없음.
+- 최종 집중 `.venv/bin/python -m pytest server/tests/test_llm_models.py server/tests/test_agent.py server/tests/test_analysis.py server/tests/test_monitor_evaluator.py server/tests/test_llm_config.py -q --tb=short` → **173 passed, 기존설정2 failed,1 warning (5.67s)**. 실패는 runtime의 도구8초/최대VLM4회와 기대5초/2회의 차이다. 앞선 Agent/분석/감시·새모델목록 집중145건은 모두통과(6.05s)했다.
+- 최종 전체 `.venv/bin/python -m pytest server/tests/ -q --tb=short` → **1389 passed, 기존설정6 failed,1 warning (49.04s)** (`/tmp/edge-vlm-model-discovery-final.log`). 실패6건은 이전기록과 같은 LLM환경경계2/runtime기본값2/SMS한도2다. `git diff --check` 통과. 문서/기록 이외 최종코드의 추가 변경 없음.
+- 기존 runtime-config.json과 미추적 디자인 이미지는 보존했다. 실제 SGLang chat/tool/stream 호출·운영서버 재시작·브라우저·외부Android/VLM·M5 인수는 **not run**이다. 적용에는 올바른 키를 서버 환경변수로 설정하고 서버 재시작이 필요하다.
+
 
 ## 2026-11-11 — 누적 Agent 개선 GitHub 푸시 요청의 커밋 준비
 
