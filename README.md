@@ -79,7 +79,6 @@
 
 | 구분 | 주소 | 비고 |
 |---|---|---|
-| 소스 저장소 | <https://gitlab.aigov.go.kr/skjang74/edge-vlm-platform> | GitLab |
 | **시험용 웹 관제** | <https://www.skjlab.xyz> | 운영/시험 서버 (**내부적으로 아래로 포워딩됨**) |
 | 로컬 웹 관제 | <http://localhost:8000> | 소스 실행 시 |
 | **Android APK** | `AndroidApp/release/app-release.apk` | 릴리스 빌드 |
