@@ -1,4 +1,4 @@
-# AI 현장눈 (Edge AI와 Agentic AI 기반 범용 현장관제 플랫폼)
+# AI 현장눈 (스마트폰 엣지 AI 기반 현장 안전관리 지원시스템)
 
 스마트폰 카메라와 온디바이스 VLM이 현장을 분석하고, 서버 AI Agent가 그 결과를
 축적·요약·감시하는 **엣지 AI 기반 현장 관제 플랫폼**입니다.
@@ -85,7 +85,7 @@
 | **Android APK** | `AndroidApp/release/app-release.apk` | 릴리스 빌드 |
 | Android 디버그 APK | `AndroidApp/app-debug.apk` | 디버그 빌드 |
 
-- 시험용 웹 관제의 **테스트 계정은 별도 제출한 구동안내서에서 확인**
+- 시험용 웹 관제의 **테스트 계정은 별도 제출한 구동 설명서에서 확인**
 
 ---
 
