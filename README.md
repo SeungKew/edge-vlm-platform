@@ -56,7 +56,7 @@
                                      └──────────────────────────────┘
                                      ┌──────────────────────────────┐
                                      │  AI 추론 서버 (선택)          │
-                                     │  llama.cpp + Qwen3.5-122B     │
+                                     │  SGLang + Qwen3.6-35B     │
                                      └──────────────────────────────┘
 ```
 
@@ -132,7 +132,7 @@
 
 | 구분 | 스마트폰 엣지 AI | 중앙 서버 AI |
 |---|---|---|
-| 적용 모델 | `Gemma-4-E4B-it` | `Qwen3.5-122B-A10B` |
+| 적용 모델 | `Gemma-4-E4B-it` | `Qwen3.6-35B` |
 | 모델 유형 | VLM (시각언어모델) | LLM (대규모 언어모델) |
 | 추론 엔진 | OlliteRT (LiteRT 기반) | llama.cpp |
 | 연결 방식 | 로컬 OpenAI 호환 API | OpenAI 호환 API |
@@ -168,7 +168,7 @@
 | 스마트폰 | OlliteRT + Gemma-4-E4B-it | 로컬 VLM 추론 서버 |
 | 중앙 웹서버 | Python 3.10 이상 (3.12 권장), FastAPI, Uvicorn | 웹서비스 및 WebSocket 통신 |
 | 데이터베이스 | SQLite | 시험용으로 관찰 기록, 이벤트, 감시 작업 관리 |
-| AI 추론 서버 | llama.cpp, Qwen3.5-122B-A10B | 서버 AI Agent 및 자연어 분석 |
+| AI 추론 서버 | SGLang, Qwen3.6-35B | 서버 AI Agent 및 자연어 분석 |
 
 ### 5.3 권장 하드웨어 사양
 
@@ -338,15 +338,15 @@ cd AndroidApp
   "server": { "heartbeat_interval_sec": 60 },
   "llm": {
     "api_type": "openai_compatible",
-    "base_url": "http://127.0.0.1:9000/v1",
-    "model": "Qwen3.5-122B",
+    "base_url": "http://127.0.0.1:30000/v1",
+    "model": "Qwen3.6-35B",
     "api_key_env": "LOCAL_LLM_API_KEY"
   }
 }
 ```
 
 1. `config.json`의 `llm.base_url`에 LLM 서버 주소를 입력합니다.
-2. `llm.model`에 모델 식별자(예: `Qwen3.5-122B`, DGX Spark에서 구동)를 입력합니다.
+2. `llm.model`에 모델 식별자(예: `Qwen3.6-35B`, DGX Spark에서 구동)를 입력합니다.
 3. API 인증키는 환경변수 `LOCAL_LLM_API_KEY`에 설정합니다.
 4. 서버를 재시작한 뒤 AI Agent의 자연어 질의응답과 Tool Calling을 확인합니다.
 
